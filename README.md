@@ -3,6 +3,10 @@
 Pose Studio combines motion tracking, interactive anatomy, and wearable EMG analysis.
 It includes the EMG2Hand research tools for hand and wrist modeling.
 
+See [Muscle Viz](docs/muscle_viz.md) for the optional anatomy panel, sleeve
+replay and live inputs. The [offline reconstruction guide](docs/myohand_occlusions.md)
+covers testing finger trajectories across gaps with visible frames on both sides.
+
 This project is under active development.
 
 ## Quick start

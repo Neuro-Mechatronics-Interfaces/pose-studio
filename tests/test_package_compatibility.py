@@ -20,7 +20,7 @@ importlib.import_module(sys.argv[1] + ".io")
 import pose_studio
 import emg2hand
 assert pose_studio.__version__ == emg2hand.__version__ == "0.4.0"
-for name in ("io", "dataset", "cli", "face_replay", "studio_gui"):
+for name in ("io", "dataset", "cli", "face_replay", "studio_gui", "gap_motion"):
     old = importlib.import_module("emg2hand." + name)
     new = importlib.import_module("pose_studio." + name)
     assert old is new, name

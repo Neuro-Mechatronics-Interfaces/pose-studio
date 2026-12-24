@@ -260,6 +260,7 @@ async function initialize() {
   get("neutral").onclick = () => { resetNeutral = true; };
   get("regions").onchange = showRegions;
   await show(configuration.streamPort && !configuration.full && !configuration.arm && !configuration.hand ? "stream" : "playback");
+  setupMuscleViz(configuration);
   if (configuration.connectionError || configuration.library.error) dashboardPage(true);
   if (get("rigResult").dataset.error === "true") {
     dashboardPage(true);

@@ -35,6 +35,7 @@ models/third_party/
 # Local scientific reports, hardware files and configuration
 *.html
 !/scripts/pose_studio_ui/index.html
+!/scripts/pose_studio_ui/muscle.html
 *.poly5
 *.Poly5
 *.json.gz

@@ -87,6 +87,47 @@ comparison to samples also available to both muscle simulations. The
 changing dynamics. Keep the calibration JSON, selection weights, activation
 traces and all derived predictions outside Git.
 
+## Optional motion-aware transfer analysis
+
+Run this after the two matching `--transfer` benchmarks. Use the MyoHand
+transfer folder first and its original MaViS transfer folder second. Both
+must contain predictions trained on the same opposite take. The old archives
+do not encode the training identity, so retain the original manifest and
+commands. Use a new external results folder for each run.
+
+```powershell
+python scripts/evaluate_gap_motion.py $HeldOut $TransferBaseline $MotionResults --takes 0 2
+```
+
+The NumPy model uses one recording to fit a separate interpolation rule for
+each gap duration. Positions must be in metres, time in seconds, with regular
+sampling and the same camera rate. Each frame has 21 points ordered wrist,
+then four points per finger from thumb to little finger, proximal to distal.
+Use NaN for missing coordinates. Each prediction takes nine chronological
+frames before and nine after the gap. A missing endpoint leaves that landmark
+unavailable. A missing context sample contributes zero displacement.
+
+The rule adds a correction to straight-line interpolation. It uses motion at
+one, three and eight frames from each anchor, motion relative to the gap
+displacement and the difference in speed between the two sides. A ridge
+fit shares scalar coefficients across joints and axes. The correction falls
+to zero at the anchors and is symmetric under time reversal. This is a
+kinematic estimate for offline review. It needs future samples.
+
+In `scores.csv`, compare `current_mm` with `motion_emg_mm` for the change in
+mean 3D fingertip error. The new method adds the archived difference between
+EMG-assisted and geometry-only predictions to the new interpolation.
+Compare against `motion_mm` and `motion_shifted_mm` to isolate that contribution.
+Positive gains mean lower error. Intervals resample five-second blocks grouped
+by the left anchor. These summarize variation within each recording. Durations
+reuse frames. The hand columns include all 21 points and step errors use only
+consecutive frames inside the same gap. Check the 95th percentile and coverage
+before considering a new recording. Optical reconstruction is the reference.
+
+Output archives contain frame indices and two sets of private participant
+predictions in metres. The provenance file records SHA-256 hashes. Neither the
+live tracker nor the input archives are modified.
+
 ## Outputs
 
 `track.npz` holds optical references, native coordinates, masks via NaNs and names. Each `gap-*-fold-*.npz` contains the predictions and their frame indices. Each corresponding `muscle-*.npz` contains integrated timestamps, simulated joint angles, activations in `track.npz` muscle order and retargeted positions. Insufficiently observed windows have no simulated output. These archives contain participant data.

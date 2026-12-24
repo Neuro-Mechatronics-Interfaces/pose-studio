@@ -333,16 +333,17 @@ def renderer_with_studio_hooks():
     renderer = (VIEWER / "viewer.js").read_text(encoding="utf-8")
     edits = (
         ('    const rows = orientation.map(row => [0, 1, 2].map(i =>',
-         '    const basis = sleeve && $("followArm").checked ? inspection.camera(poseAt(), scene.camera) : scene.camera;\n'
+         '    if (sleeve && $("followArm").checked) armBasis = inspection.camera(poseAt(), scene.camera);\n'
+         '    const basis = armBasis || scene.camera;\n'
          '    const rows = orientation.map(row => [0, 1, 2].map(i =>'),
         ('row[0] * scene.camera[0][i] + row[1] * scene.camera[1][i] + row[2] * scene.camera[2][i]));',
          'row[0] * basis[0][i] + row[1] * basis[1][i] + row[2] * basis[2][i]));\n'
-         '    if (basis.focus) { center = basis.focus; radius = basis.radius; }'),
-        ('$("fit").onclick = fit;', '$("fit").onclick = () => { $("followArm").checked = false; fit(); };'),
+         '    if ($("followArm").checked && basis.focus) { center = basis.focus; radius = basis.radius; }'),
+        ('$("fit").onclick = fit;', '$("fit").onclick = () => { $("followArm").checked = false; armBasis = null; fit(); };'),
         ('gl.clearColor(.063, .094, .137, 1);', 'gl.clearColor(30/255, 30/255, 30/255, 1);'),
         ('status("Added " + file.name',
          'if (skin) $("skinDepth").checked = true;\n'
-         '      fit(); $("modelResult").textContent = "Attached " + file.name; status("Added " + file.name'),
+         '      requestDraw(); $("modelResult").textContent = "Attached " + file.name; status("Added " + file.name'),
         ('status("Select an STL file first.", true);', '$("modelResult").textContent = "Select an STL file first.";'),
         ('\n      status(error.message, true);', '\n      $("modelResult").textContent = error.message;'),
         ('const vertices = stl(await file.arrayBuffer(), units);',
@@ -403,6 +404,7 @@ def renderer_with_studio_hooks():
   let skin = null;
   let avatarForms = new Map();
   let sleeve = null;
+  let armBasis = null;
   let quality = null;
   let muscleGroups = new Map();
   const pathRegions = new Map();
@@ -561,20 +563,31 @@ def renderer_with_studio_hooks():
       requestDraw();
     }
   };
+  // Use a single frame of reference for the entire clip. Tracks are xyz (mm) + quaternion.
   $("focusSleeve").onclick = () => {
     if (!sleeve) return;
-    $("followArm").checked = true;
-    pitch = yaw = 0;
-    const frame = bracket(scene.times, time);
-    if (!AnatomyGeometry.skinVertices(skin, poseAt(frame))) return;
-    const vertices = AnatomyGeometry.sleeveVertices(sleeve, skin, frame, "placement");
+    $("followArm").checked = false;
+    const basis = inspection.camera(poseAt(), scene.camera);
     const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < vertices.length; i += 9) for (let axis = 0; axis < 3; axis++) {
-      low[axis] = Math.min(low[axis], vertices[i + axis]);
-      high[axis] = Math.max(high[axis], vertices[i + axis]);
+    for (const [id, track] of scene.tracks) {
+      if (!/^skin\\/(ulna|radius|lunate|firstmc|proximal_thumb|distal_thumb|[2-5]proxph|(?:mid|dist)ph[2-5])_r$/.test(id)) continue;
+      const padding = /ulna|radius/.test(id) ? 63 : 38;
+      for (let k = 0; k < track.length; k += 7) {
+        basis.forEach(([x,y,z], i) => {
+          const v = x*track[k] + y*track[k+1] + z*track[k+2];
+          low[i] = Math.min(low[i], v-padding);
+          high[i] = Math.max(high[i], v+padding);
+        });
+      }
     }
-    center = low.map((value, i) => (value + high[i]) / 2);
-    radius = Math.hypot(...low.map((value, i) => (high[i] - value) / 2)) * 1.3;
+    if (!Number.isFinite(low[0])) return;
+    armBasis = basis;
+    const mid = low.map((v,i) => (v+high[i])/2);
+    center = mid.map((_,i) => basis.reduce((sum,row,j) => sum + row[i]*mid[j], 0));
+    const aspect = canvas.clientWidth / Math.max(1,canvas.clientHeight) || 1;
+    radius = .53 * Math.max((high[0]-low[0])/Math.max(1,aspect),
+                            (high[1]-low[1])/Math.max(1,1/aspect));
+    pitch = yaw = 0;
     zoom = 1;
     pan = [0, 0];
     requestDraw();
@@ -588,7 +601,8 @@ def renderer_with_studio_hooks():
     }
     for (const target of anatomyBuffers.values()) gl.deleteBuffer(target);
     anatomyBuffers.clear();
-    livePose = skin = sleeve = null;
+    livePose = skin = sleeve = armBasis = null;
+    $("followArm").checked = false;
     avatarForms = new Map();
     muscleGroups = new Map();
     pathRegions.clear();
@@ -686,7 +700,7 @@ def renderer_with_studio_hooks():
       hiddenRegions.clear();
       regions.forEach((name, i) => { if (!visible[i]) hiddenRegions.add(name); });
       if (skin?.material) garment.filter(skin, visible);
-      fit();
+      requestDraw();
     },
     display(preset) {
       for (const [name, {checkbox, opacity}] of layers) {
@@ -709,9 +723,7 @@ def renderer_with_studio_hooks():
     },
     play() { setPlaying(true); },
     pose(frame) {
-      const first = !livePose;
       livePose = {...frame, poses: new Map(Object.entries(frame.poses).map(([id, p]) => [id, fromPose(...p)]))};
-      if (first) fit();
       requestDraw();
     },
     pause() { setPlaying(false); },
@@ -774,7 +786,8 @@ def studio_script():
         (UI / "settings.js").read_bytes(), (VIEWER / "scene.js").read_bytes(),
         (UI / "anatomy.js").read_bytes(), (UI / "garment.js").read_bytes(),
         (UI / "inspection.js").read_bytes(), (UI / "signals.js").read_bytes(),
-        renderer_with_studio_hooks().encode(), (UI / "avatars.js").read_bytes(), (UI / "studio.js").read_bytes(),
+        renderer_with_studio_hooks().encode(), (UI / "avatars.js").read_bytes(),
+        (UI / "studio_muscle.js").read_bytes(), (UI / "studio.js").read_bytes(),
     ])
 
 
@@ -783,7 +796,7 @@ class StudioServer(ThreadingHTTPServer):
 
 
 def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_profile="male",
-          stream_port=None, ready=None):
+          stream_port=None, ready=None, muscle_replay=None):
     if body_replay is None:
         scene = upper_body_scene(skin_path, avatar_profile)
         upper = encode_scene(scene)
@@ -853,6 +866,17 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
     for name, clip in (arm_clips or {}).items():
         pages[f"/api/{name}"] = ("application/json", clip, "gzip")
 
+    from anatomy_muscle_viz import pages as muscle_pages
+    muscle, muscle_linked = muscle_pages(UI, muscle_replay, (arm_clips or {}).get("full"))
+    pages.update(muscle)
+    feed = None
+    feed_config = None
+    if muscle_replay:
+        from anatomy_muscle_live import Feed, hand_snapshot, options
+        sleeve_channels = json.loads(gzip.decompress(muscle["/muscle/replay"][1]))["channels"]
+        if len(set(sleeve_channels)) != len(sleeve_channels):
+            raise ValueError("Duplicate sleeve labels")
+    pages["/favicon.ico"] = ("image/x-icon", b"", None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -865,7 +889,8 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+            ancestor = "'self'" if self.path == "/muscle" else "'none'"
+            self.send_header("Content-Security-Policy", f"default-src 'self'; object-src 'none'; frame-ancestors {ancestor}")
             if encoding is not None:
                 self.send_header("Content-Encoding", encoding)
             self.end_headers()
@@ -874,6 +899,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
         def do_GET(self):
             if self.headers.get("Host") in hosts and self.path == "/api/controls":
                 controls = dict(sides=live.controls, hand=hand_clip is not None, arm="arm" in (arm_clips or {}),
+                                muscleViz=bool(muscle), muscleLinked=muscle_linked,
                                 full="full" in (arm_clips or {}), avatar=avatar_profile,
                                 streamPort=stream_port, mavis=stream_port,
                                 connectionError=connection_error, lastPort=last_port,
@@ -886,9 +912,10 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             self.send_bytes(*pages[self.path])
 
         def do_POST(self):
+            nonlocal feed, feed_config
             host = self.headers.get("Host")
             if (host not in hosts or self.path not in ("/api/pose", "/api/connection", "/api/movement",
-                                                       "/api/avatar", "/api/library")
+                                                       "/api/avatar", "/api/library", "/api/muscle-live")
                     or (self.path != "/api/pose" and self.headers.get("Origin") != f"http://{host}")
                     or self.headers.get("Origin") not in (None, f"http://{host}")):
                 self.send_error(403)
@@ -899,6 +926,24 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 if not 0 < size <= limits.get(self.path, 16384):
                     raise ValueError("Invalid request length")
                 payload = self.rfile.read(size)
+                if self.path == "/api/muscle-live":
+                    if not muscle_replay:
+                        raise ValueError("Install a reference sleeve map first")
+                    request = json.loads(payload)
+                    settings = options(request, sleeve_channels)
+                    with connection_lock:
+                        if feed_config != settings or not feed or not feed.active() or not feed.worker.is_alive():
+                            if feed:
+                                feed.stop.set()
+                            feed = Feed(sleeve_channels, settings)
+                            feed_config = settings
+                        frame = hand_snapshot(stream, stream_port, live)
+                        frame.update(feed.snapshot())
+                    try:
+                        self.send_bytes("application/json", json.dumps(frame, allow_nan=False).encode())
+                    except ConnectionError:
+                        pass  # Client stopped polling or switched modes mid-frame.
+                    return
                 if self.path == "/api/library":
                     request = json.loads(payload)
                     action, key = request["action"], request["id"]
@@ -963,6 +1008,8 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             else:
                 ready(server)
         finally:
+            if feed:
+                feed.stop.set()
             if stream:
                 stream.sock.close()
 
@@ -976,6 +1023,7 @@ def main(argv=None, ready=None):
     parser.add_argument("--arm-recording", type=Path, help="Optional synchronized arm and hand landmark clip NPZ")
     parser.add_argument("--full-recording", type=Path, help="Optional full take with tracking gaps marked")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
+    parser.add_argument("--muscle-replay", type=Path, help="Optional prepared Muscle Viz replay JSON.gz")
     parser.add_argument("--full-scene", type=Path, help="Optional previously baked full-take scene JSON.gz")
     parser.add_argument("--full-sleeve-recording", type=Path, help="Optional full-take sleeve RMS")
     parser.add_argument("--full-sleeve-placement", type=Path, help="Optional camera-derived placement for the full take")
@@ -1055,7 +1103,8 @@ def main(argv=None, ready=None):
         return
     if args.full_scene:
         arm["full"] = args.full_scene.read_bytes()
-    serve(args.port, args.body_replay, hand, arm, skin, args.avatar_profile, args.stream_port, ready)
+    options = {"muscle_replay": args.muscle_replay} if args.muscle_replay else {}
+    serve(args.port, args.body_replay, hand, arm, skin, args.avatar_profile, args.stream_port, ready, **options)
 
 
 if __name__ == "__main__":
