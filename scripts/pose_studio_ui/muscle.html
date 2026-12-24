@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muscle Viz · Pose Studio</title>
+<link rel="stylesheet" href="/muscle/muscle.css">
+<script defer src="/muscle/three.js"></script>
+<script defer src="/muscle/muscle_heat.js"></script>
+<script defer src="/muscle/muscle_routes.js"></script>
+<script defer src="/muscle/muscle_scene.js"></script>
+<script defer src="/muscle/muscle_live.js"></script>
+<script defer src="/muscle/muscle.js"></script>
+</head>
+<body>
+<header>
+ <button id="back" title="Return to Pose Studio">‹ &nbsp; Pose Studio</button>
+ <h1>Muscle Viz</h1><span class="meta">RIGHT ARM</span>
+ <div class="switch"><button id="live" hidden>Live</button><button id="record" aria-pressed="true">Replay</button><button id="manual">Manual pose</button></div>
+ <button id="help" aria-label="About the anatomy and controls">Guide</button>
+</header>
+<main>
+ <section id="stage" aria-label="Anatomy viewport">
+  <canvas id="view" aria-label="3D right forearm, wrist and fingers. Drag to turn and scroll to zoom."></canvas>
+  <div id="tools"><div class="switch" id="views"><button data-view="arm" aria-pressed="true">Full arm</button><button data-view="wrist">Wrist</button><button data-view="hand">Hand</button></div>
+   <div class="switch"><button id="flip">Flip</button><button id="fit">Fit</button><button id="expand" aria-label="Toggle expanded viewport">⛶</button></div></div>
+  <div id="load" role="status">Preparing anatomy…</div>
+  <div id="heatKey" hidden><div class="row"><strong>Nearby EMG</strong><span id="coverage"></span></div>
+   <div class="glowRamp"></div><div class="row"><span id="floor"></span><span id="ceiling"></span></div>
+   <span>Nominal placement · Sources unverified</span>
+   <div id="routeKey" hidden><strong id="routeTitle">Hand projection</strong>
+    <div class="row"><span class="tendonKey">Tendons</span><span class="handKey">Hand muscles</span></div>
+    <div>Illustrative · No hand EMG</div>
+   </div>
+  </div>
+  <div id="caption"><strong id="partName"></strong><span id="partInfo"></span></div>
+  <div id="corner"><span id="motion"></span><span>Drag to rotate · Wheel to zoom · Right drag to pan</span></div>
+ </section>
+ <aside>
+  <section id="anatomy">
+   <div class="row"><h2>Anatomy</h2><button id="resetLayers">Show all</button></div>
+   <select id="structure" aria-label="Anatomical structure"></select>
+   <div class="toggles"><button id="isolate">Isolate</button><button id="hide">Hide</button><button id="focus">Focus</button></div>
+   <div class="layers"><label><input id="bones" type="checkbox" checked> Bones</label><label><input id="muscles" type="checkbox" checked> Muscles</label><label><input id="paths" type="checkbox" checked> Tendons</label></div>
+   <label class="slider">Tissue opacity<input id="opacity" type="range" value="100"><output></output></label>
+   <div id="routes"></div>
+  </section>
+  <section id="electrical">
+   <div class="row"><h2>Muscle activity</h2><label><input type="checkbox" id="glow" checked> Light up</label></div>
+   <div id="activity">
+    <div class="row" id="routeControls"><label><input id="project" type="checkbox" checked> Hand projection</label><label title="Dim stationary branches using changes in optical bend"><input id="emphasis" type="checkbox"> Emphasize motion</label></div>
+    <small>OPTICAL BEND · THUMB MCP / FINGER PIP</small>
+    <div id="digits" aria-label="Filter forearm estimates by digit"></div>
+    <div class="row"><small>NEARBY RMS · µV</small><select id="scope" aria-label="Filter muscles and projected paths"><option value="all">All digits</option><option value="digit">Selected digit</option></select></div>
+    <div id="leaders"></div>
+    <div id="evidence"></div>
+    <p class="caution">Proximity estimate · Shared signals and unverified pad routing</p>
+   </div>
+   <div class="row"><h2>Sleeve heatmap</h2><label><input type="checkbox" id="heat"> 3D</label></div>
+   <div class="row"><small id="session"></small><label><input id="dots" type="checkbox" checked> Contacts</label></div>
+   <div class="ramp"></div>
+   <div class="row scale"><span id="low"></span><span>RMS · µV</span><span id="high"></span></div>
+   <label class="slider">Heat opacity<input id="alpha" type="range" value="86"><output></output></label>
+   <label class="slider">Both scales · µV<input id="limit" type="range" min="100" max="3000" step="1"><output></output></label>
+   <div class="row"><small>ELBOW</small><small>WRIST</small></div>
+   <canvas id="map" aria-label="Select a contact on the five unwrapped strips"></canvas>
+   <div class="row" id="reading"><select id="contact" aria-label="Select electrode"></select><strong id="value"></strong></div>
+   <span id="strip"></span>
+   <div class="row"><button id="locate">Locate</button><button id="under">Under pad</button><button id="nextValid">Next valid</button></div>
+   <p id="depth" role="status" hidden></p>
+   <p class="caution" id="wiring">Nominal pad order · Wiring unverified</p>
+   <details id="compare"><summary>Movement overlap</summary><p id="stats"></p><div class="row"><button id="event">Next overlap</button><button id="export">Export CSV</button></div></details>
+  </section>
+  <section id="editing" hidden><div class="row"><h2>Joint controls</h2><button id="neutral">Reset</button></div><div id="joints"></div><p>Illustrative joint inputs in degrees. The sleeve and recorded signals are hidden in manual mode.</p></section>
+ </aside>
+ <footer id="livePanel" hidden>
+  <div class="row"><button id="sourceOpen">EMG source</button><strong id="emgState">Waiting for EMG</strong><strong id="handState">Waiting for tracking</strong><button id="disconnect">Pause inputs</button></div>
+  <div id="liveSignals"><div><b id="liveChannel"></b><span id="liveReading"></span><select id="liveJoint" aria-label="Live optical bend"></select><span id="liveBend"></span></div>
+    <canvas id="liveTrace" aria-label="Last six seconds of received EMG and optical bend"></canvas></div>
+ </footer>
+ <footer id="timeline">
+  <div id="transport">
+   <button id="play">▶ Play</button><button id="prev" aria-label="Previous frame">‹</button><button id="next" aria-label="Next frame">›</button>
+   <select id="speed" aria-label="Speed"><option>0.25×</option><option selected>0.5×</option><option>1×</option><option>2×</option></select>
+   <span id="clock"></span><input type="range" id="seek" aria-label="Recording frame" min="0" step="1">
+   <select id="window" aria-label="Trace window"><option value="0">Full take</option><option value="12" selected>12 s</option><option value="4">4 s</option></select>
+  </div>
+  <div id="signals"><div><strong id="traceName"></strong><label><select id="bend" aria-label="Optical joint angle"></select><span id="angle"></span></label></div><canvas id="trace" aria-label="Recorded RMS and optical joint bend. Click to seek."></canvas></div>
+ </footer>
+</main>
+<dialog id="sourceSetup">
+ <form id="sourceForm">
+  <h2>Live EMG input</h2>
+  <label>Source <select id="sourceType"><option value="udp">Labeled UDP RMS</option><option value="rhx">Intan RHX · RHD wideband</option><option value="lsl">Lab Streaming Layer</option><option value="oe">Open Ephys · ZMQ</option></select></label>
+  <label>Local port <input id="wirePort" type="number" min="1024" max="65534"></label>
+  <label>Stream name <input id="wireName" maxlength="128"></label>
+  <label>Sample rate (Hz) <input id="wireRate" type="number" min="500" max="50000" placeholder="Match RHX"></label>
+  <p id="wireHelp"></p>
+  <div id="wireMapping">
+   <div class="row"><strong>Channel order</strong><button type="button" id="nominal">Use reference order</button></div>
+   <textarea id="wireLabels" rows="4" placeholder="A-000, A-001, -, A-003, …" maxlength="9000"></textarea>
+   <p>Enter sleeve labels in source order. Use a dash for each unused input. The reference order is provisional. Confirm the source order and pad placement before interpreting color.</p>
+  </div>
+  <p id="sourceError" role="alert"></p>
+  <div class="row"><button type="button" id="sourceCancel">Cancel</button><button type="submit">Apply source</button></div>
+ </form>
+</dialog>
+<dialog id="about"><form method="dialog"><button>Close</button></form>
+<p>Live pairs the latest local EMG and right-hand pose by arrival, without hardware synchronization. Use EMG source to choose the input. Hand tracking shares Studio’s calibrated MAVIS receiver. Missing inputs clear independently after half a second. A neutral hand means no current right-hand fit. Live uses the reference sleeve geometry and nominal wiring only. Check the fit for your wearer.</p>
+<h2>Inspecting the right arm</h2>
+<p>Select tissue in the model or the anatomy menu. Isolate keeps bone context. Hide peels away individual layers. Choose Focus to enlarge a structure. Double-click the viewport to fit it. Use Space to play or pause and the arrow keys to step through captures.</p>
+<p>Replay uses retargeted optical joint motion. The forearm is stabilized for inspection. The sleeve shows recorded RMS, interpolated only within each strip. Gray contacts have no valid samples. Flat strips are spaced for legibility. The scale clips colors only. The strongest colors do not establish which muscles fired.</p>
+<p>Light up colors forearm bellies by the weighted RMS of up to eight nearby valid contacts in the current fitted pose. Blue is low, red through yellow is higher. Muted brown indicates tissue outside coverage. Gaps restore natural colors. Cyan marks your selection. The sleeve and muscles share fixed µV limits. Turn on 3D under Sleeve heatmap to see the overlying electrodes.</p>
+<p>Click a finger angle to filter the list and switch the trace. A dash indicates a gap in the optical angle. Pick a ranked structure to inspect the contacts that contributed. Optical angles never supply activity. Broad shared muscles appear for multiple fingers. Neither individual muscle recruitment nor intrinsic hand activity can be identified from this display.</p>
+<p><b>Hand projection</b> traces relative forearm signal strength onto the corresponding tendons in violet. Green marks muscles associated with that digit using the strongest linked forearm signal as a visual cue. All eligible branches of a shared muscle receive the same signal. Select a digit to follow just its branches or choose All digits to reset. Use Flip to inspect the other side.</p>
+<p>These cues do not measure tendon tension or intrinsic muscle activation. Emphasize motion dims branches with little change in optical bend. Missing angles receive the same dimming as stationary fingers. Uncheck this option to compare holds. Missing EMG always clears the projection.</p>
+<p id="binding"></p>
+<p>Under pad casts a single ray along the inward normal of the fitted surface at the nominal contact center. It stops at the first atlas triangle within 36 mm, including hidden tissue. Depth is an approximate model distance. It does not measure anatomy or electrical sensitivity. Changes in display visibility have no effect on that calculation.</p>
+<p>Optical bend is the unsigned angle between adjacent finger segments. Gaps exclude reconstructed or missing landmarks. Movement overlap compares the fraction of high-bend frames during high RMS with the fraction during remaining valid frames. Each threshold is the 75th percentile for that pair over the take. Adjacent frames are correlated. This exploratory comparison measures posture association, not source identity.</p>
+<p>Muscle shapes and attachment colors are illustrative. The pale portions approximate tendon transitions along extrinsic muscle surfaces. MyoHand labels refer to related mechanical routes. Individual fingers can share a common muscle. Surface weights and anatomical positions are approximate.</p>
+<h2>Sources</h2>
+<p>BodyParts3D, Copyright © The Database Center for Life Science, licensed under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. <a href="https://dbarchive.biosciencedbc.jp/data/bodyparts3d/20110915/README_e.html" target="_blank" rel="noopener">Release 3.0</a>. Right subset, welded vertices, new coordinates, transferred skin weights and custom colors.</p>
+<p><a href="https://github.com/robin38n/human-muscle-rig" target="_blank" rel="noopener">human-muscle-rig</a> © 2026 Robin Neubauer, licensed under CC BY 4.0. Adapted from BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International. Right joint hierarchy and skin weights adapted from v1.0.0.</p>
+<p>Three.js r128 © 2010–2021 Three.js Authors · MIT</p>
+</dialog>
+</body></html>

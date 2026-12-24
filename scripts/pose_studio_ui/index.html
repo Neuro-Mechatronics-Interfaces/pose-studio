@@ -83,8 +83,8 @@
         </label>
         <div id="sleeveLegend"><span id="sleeveLow"></span><span class="rms-scale"></span><span id="sleeveHigh"></span></div>
         <p id="heatNote" hidden>Within-strip interpolation · colored dots are measured. Gray marks missing signal.</p>
-        <label><input type="checkbox" id="followArm" checked> Follow forearm</label>
-        <button id="focusSleeve" type="button">Focus forearm</button>
+        <label title="Off holds the current viewing limits"><input type="checkbox" id="followArm"> Follow forearm</label>
+        <button id="focusSleeve" type="button" title="Fit the arm and hand across the recording and hold the view">Fit arm motion</button>
         <details>
           <summary>Registration and channels</summary>
           <p id="sleeveExtent"></p>
@@ -168,6 +168,7 @@
     </aside>
     <section aria-label="3D anatomy">
       <div class="toolbar"><button id="drawer" hidden>Controls</button><strong>3D view</strong><span id="source"></span>
+        <button class="primary" id="muscleViz" hidden>Muscle Viz</button>
         <select aria-label="Camera" id="view"><option value="orbit">Oblique</option><option value="dorsal">Front</option><option value="side">Side</option><option value="palmar">Back</option></select>
         <button id="fit" disabled>Fit view</button>
       </div>
@@ -203,6 +204,7 @@
       </div>
     </div>
   </main>
+  <dialog id="muscleDialog"><iframe id="musclePanel" title="Muscle Viz"></iframe></dialog>
   <dialog id="registration">
     <form method="dialog"><button>Close</button></form>
     <h2>Registration review</h2>
