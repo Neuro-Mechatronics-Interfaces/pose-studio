@@ -1,9 +1,11 @@
 "use strict";
 
 const gnmSkins = new Map();
-async function gnmSurface(key) {
+async function gnmSurface(key, scene) {
   if (!gnmSkins.has(key)) {
     const skin = await json("/gnm/" + key);
+    // The recording owns channel order, signals and masks. Only geometry changes.
+    if (skin.sleeve) skin.sleeve = {...scene.skin.sleeve, ...skin.sleeve};
     gnmSkins.set(key, skin);
   }
   return gnmSkins.get(key);
@@ -13,16 +15,27 @@ function setupGNM() {
   const body = get("gnmBody"), open = get("gnmHead"), dialog = get("gnmDialog");
   if (location.hash === "#gnm") body.value = "google";
   body.onchange = async () => {
-    const replay = mode === "playback", seconds = get("seek").value;
-    const playing = window.poseRenderer.isPlaying(), selectedClip = get("clip").value;
+    const key = mode === "playback" ? get("clip").value : "body";
+    const selected = generation, google = body.value === "google";
     body.disabled = true;
     try {
-      await show(mode,true);
-      if (ready && replay && mode === "playback" && selectedClip === get("clip").value) {
-        get("seek").value = seconds;
-        get("seek").dispatchEvent(new Event("input"));
-        if (playing) window.poseRenderer.play();
+      const scene = await clip(key);
+      const surface = google ? await gnmSurface(key, scene) :
+        scene.skin?.sleeve ? scene.skin : selectedSurface(scene);
+      if (generation !== selected || google !== (body.value === "google")) return;
+      if (!ready || !surface || get("skinControls").hidden) {
+        if (surface) display = "skin";
+        await show(mode, true);
+        return;
       }
+      const raw = AnatomyGeometry.replaySkin(surface, scene.tracks, scene.times.length);
+      window.poseRenderer.switchSkin(raw);
+      nameSurface(raw);
+      if (mode === "pose") queuePose();
+    } catch (e) {
+      if (generation !== selected) return;
+      body.value = google ? "default" : "google";
+      status(e.message, true);
     } finally { body.disabled = false; }
   };
   if (!configuration.gnm?.includes("head")) return;
@@ -30,12 +43,18 @@ function setupGNM() {
   let panel;
   open.onclick = async () => {
     open.disabled = true;
+    const selected = generation, playing = window.poseRenderer.isPlaying();
     window.poseRenderer.pause();
     try {
       if (!panel) panel = createGNMPanel(await json("/gnm/head"));
+      if (generation !== selected) return;
       dialog.showModal();
       panel.render();
-    } catch (e) { status(e.message,true); }
+    } catch (e) {
+      if (generation !== selected) return;
+      if (playing) window.poseRenderer.play();
+      status(e.message,true);
+    }
     finally { open.disabled = false; }
   };
   get("gnmBack").onclick = () => dialog.close();
@@ -183,7 +202,7 @@ function createGNMPanel(data) {
       get("gnmQuality").textContent=["Missing landmarks · neutral","Tracked · estimated expression",
         "Interpolated · estimated expression"][data.flags[frame]];
       if(gap&&padsOn.checked) get("gnmQuality").textContent+=
-        " · Rigid grid fit · "+gap.toFixed(1)+" mm max shift";
+        " · Grid spacing correction · "+gap.toFixed(2)+" mm max shift";
     } else get("gnmQuality").textContent="Drag to orbit · scroll to zoom";
     draw();
   }

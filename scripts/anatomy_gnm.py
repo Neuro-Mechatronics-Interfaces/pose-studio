@@ -122,8 +122,14 @@ def arm_cut(vertices, faces, weights, shoulder, elbow):
 
 def rebind(sleeve, original, vertices, faces, pack):
     old = unpack(original["restPoints"]).reshape(-1,3)
-    ids = unpack(sleeve["indices"]).astype(int).reshape(-1,3)
+    indices = unpack(sleeve["indices"]).reshape(-1,3)
     weights = unpack(sleeve["weights"]).reshape(-1,3)
+    if (not len(indices) or indices.shape != weights.shape or not np.isfinite(indices).all()
+            or (indices < 0).any() or (indices >= len(old)).any() or (indices % 1).any()
+            or not np.isfinite(weights).all() or (weights < -1e-5).any() or (weights > 1.00001).any()
+            or not np.allclose(weights.sum(1), 1, rtol=0, atol=1e-4)):
+        raise ValueError("Invalid source sleeve binding")
+    ids = indices.astype(int)
     targets = np.einsum("ij,ijk->ik", weights, old[ids])
     unique, index = np.unique(targets, axis=0, return_inverse=True)
     nodes, w, distance = project(unique, vertices, faces)

@@ -4,6 +4,7 @@ import argparse
 import base64
 import csv
 import gzip
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -415,7 +416,7 @@ def renderer_with_studio_hooks():
     return renderer[:renderer.index(marker)] + """
   let livePose = null;
   let skin = null;
-  let avatarForms = new Map();
+  const avatarForms = new Map();
   let sleeve = null;
   let armBasis = null;
   let quality = null;
@@ -606,6 +607,17 @@ def renderer_with_studio_hooks():
     requestDraw();
   };
 
+  function applyAvatarForms(raw) {
+    avatarForms.clear();
+    $("avatarControls").hidden = !raw?.alternate;
+    if (!raw?.alternate) return;
+    const alternate = AnatomyGeometry.decodeSkin({...raw, ...raw.alternate});
+    avatarForms.set(raw.profile, {local: skin.local, rest: skin.rest});
+    avatarForms.set(raw.alternate.profile, {local: alternate.local, rest: alternate.rest});
+    const selected = avatarForms.get($("avatarProfile").value);
+    if (selected) Object.assign(skin, selected);
+  }
+
   function installAnatomy(raw, layered = false) {
     if (!sleeve) {
       for (const [name, {checkbox, opacity}] of layers) {
@@ -616,7 +628,6 @@ def renderer_with_studio_hooks():
     anatomyBuffers.clear();
     livePose = skin = sleeve = armBasis = null;
     $("followArm").checked = false;
-    avatarForms = new Map();
     muscleGroups = new Map();
     pathRegions.clear();
     hiddenRegions.clear();
@@ -629,18 +640,7 @@ def renderer_with_studio_hooks():
     quality = raw.motionQuality || null;
     $("motionStatus").hidden = !quality;
     $("motionStatus").textContent = "";
-    $("avatarControls").hidden = !raw.skin?.alternate;
-    if (skin && raw.skin.alternate) {
-      const alternate = AnatomyGeometry.decodeSkin({...raw.skin, ...raw.skin.alternate});
-      avatarForms.set(raw.skin.profile, {local: skin.local, rest: skin.rest});
-      avatarForms.set(raw.skin.alternate.profile, {local: alternate.local, rest: alternate.rest});
-      const selection = $("avatarProfile").value;
-      const selected = avatarForms.get(selection);
-      if (selected) {
-        skin.local = selected.local;
-        skin.rest = selected.rest;
-      }
-    }
+    applyAvatarForms(raw.skin);
     if (skin && raw.skin.sleeve) {
       sleeve = AnatomyGeometry.decodeSleeve(raw.skin.sleeve, skin.positions.length / 3, scene.times.length);
     }
@@ -705,8 +705,16 @@ def renderer_with_studio_hooks():
     install: installAnatomy,
     switchSkin(raw) {
       const next = AnatomyGeometry.decodeSkin(raw);
-      garment.filter(next, regions.map(regionVisible));
+      if (Boolean(sleeve) !== Boolean(raw.sleeve)) throw Error("Incompatible sleeve surface");
+      if (sleeve) {
+        // Keep the inspector's existing recording object, selected contact and native data.
+        const binding = AnatomyGeometry.decodeSleeve(raw.sleeve, next.positions.length / 3, scene.times.length);
+        Object.assign(sleeve, binding);
+        updateSleeveControls();
+      }
+      if (next.material) garment.filter(next, regions.map(regionVisible));
       skin = next;
+      applyAvatarForms(raw);
       requestDraw();
     },
     regions(visible) {
@@ -903,11 +911,21 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
         from anatomy_gnm import body
         for key, clip in (arm_clips or {}).items():
             try:
-                original = json.loads(gzip.decompress(clip)).get("skin")
+                # Match the viewer's scene limit for optional reprojection. Leave
+                # the original playback available if this preview cannot be built.
+                limit = 128 * 1024 * 1024
+                with gzip.GzipFile(fileobj=BytesIO(clip)) as stream_file:
+                    decoded = stream_file.read(limit + 1)
+                if len(decoded) > limit:
+                    raise ValueError("Expanded scene exceeds 128 MiB")
+                original = json.loads(decoded).get("skin")
+                del decoded
                 if original and original.get("sleeve") and original.get("inverseFrames"):
                     fitted = body(root, live.render_model, live.exo.pack, original)
+                    fitted["sleeve"] = {k: fitted["sleeve"][k] for k in ("indices", "weights", "gnmShiftMm")}
                     pages["/gnm/"+key] = ("application/json", encode_scene(fitted), "gzip")
-            except (ValueError, KeyError, OSError, IndexError, TypeError, AttributeError, np.linalg.LinAlgError) as error:
+            except (ValueError, KeyError, OSError, EOFError, IndexError, TypeError, AttributeError,
+                    np.linalg.LinAlgError) as error:
                 print(f"GNM replay unavailable for {key}: {error}", flush=True)
     if asset(root,"openxr_head").is_file():
         from pose_studio.gnm_head import head

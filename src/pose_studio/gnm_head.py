@@ -56,13 +56,60 @@ def coefficients(frames, valid):
 
 
 def pitch_corrections(rest, changes, motion, spec):
-    """Use FaceReplay's rigid fallback when the deformed grid exceeds its pitch tolerance."""
+    """Relax stretched neighbors locally before resorting to a rigid grid.
+
+    Start before the hard limit so crossing it doesn't snap every contact to a
+    rigid pose. Each frame is independent, including when scrubbing backwards.
+    """
     limit = .15 * min(spec.row_pitch_mm, spec.column_pitch_mm)
+    slack = .10 * min(spec.row_pitch_mm, spec.column_pitch_mm)
+    ids = np.arange(len(rest)).reshape(spec.rows, spec.columns)
+    start = np.r_[ids[:-1].ravel(), ids[:, :-1].ravel()]
+    end = np.r_[ids[1:].ravel(), ids[:, 1:].ravel()]
+    pitch = np.r_[np.full(ids[:-1].size, spec.row_pitch_mm),
+                  np.full(ids[:, :-1].size, spec.column_pitch_mm)]
     for i, weights in enumerate(motion):
         posed = rest + np.einsum("i,ijk->jk", weights, changes)
-        if grid_pitch_error(posed, spec) > limit:
+        if grid_pitch_error(posed, spec) <= slack:
+            continue
+        # A grid-wide change of scale cannot be corrected by moving just a
+        # few neighbors. Keep the calibrated template in this case.
+        lengths = np.linalg.norm(posed[end] - posed[start], axis=1)
+        if np.all(np.abs(lengths - pitch) > limit):
             fixed = rigid_fit(rest, posed)
             yield i, fixed, float(np.linalg.norm(fixed - posed, axis=1).max())
+            continue
+        fixed = posed.copy()
+        for _ in range(16):
+            edge = fixed[end] - fixed[start]
+            length = np.linalg.norm(edge, axis=1)
+            excess = length - np.clip(length, pitch - slack, pitch + slack)
+            # Each contact has at most four neighbors. Split each correction
+            # equally at both ends, damping concurrent corrections at corners.
+            shift = edge * (.25 * excess / np.maximum(length, 1e-8))[:, None]
+            np.add.at(fixed, start, shift)
+            np.add.at(fixed, end, -shift)
+        if grid_pitch_error(fixed, spec) > limit:
+            fixed = rigid_fit(rest, posed)
+        yield i, fixed, float(np.linalg.norm(fixed - posed, axis=1).max())
+
+
+def grid_corners(board, spec, reference):
+    """Omit unresolved layouts instead of guessing a cheek or grid orientation."""
+    if (board["kind"] != "grid" or board.get("columns") != spec.columns
+            or len(board["contacts"]) != spec.rows * spec.columns):
+        return None
+    try:
+        indices = np.asarray([item["indices"] for item in board["anchors"]])
+        weights = np.asarray([item["weights"] for item in board["anchors"]], dtype=float)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (indices.shape != (4, 3) or weights.shape != indices.shape
+            or indices.dtype.kind not in "iu" or np.any(indices < 0) or np.any(indices >= len(reference))
+            or not np.isfinite(weights).all() or np.any(weights < -1e-5)
+            or not np.allclose(weights.sum(1), 1, atol=1e-4)):
+        return None
+    return np.einsum("ij,ijk->ik", weights, reference[indices])
 
 
 def grids(replay, vertices, faces, exterior, eye, deltas, motion, pack):
@@ -73,11 +120,12 @@ def grids(replay, vertices, faces, exterior, eye, deltas, motion, pack):
     ref, _ = face_frame(replay.reference)
     result = []
     for board in replay.boards:
-        if board["kind"] != "grid" or len(board["contacts"]) != spec.rows*spec.columns:
+        corners = grid_corners(board, spec, ref)
+        if corners is None:
             continue
         # The template has no measured participant scale. Use a nominal 92 mm
         # outer eye span for this illustrative transfer only.
-        corners = np.array([np.asarray(t["weights"]) @ ref[t["indices"]] for t in board["anchors"]])*92
+        corners *= 92
         sign = np.sign(corners[:,0].mean())
         angle = sign*np.deg2rad(32)
         c,s = np.cos(angle),np.sin(angle)

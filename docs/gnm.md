@@ -32,6 +32,9 @@ These timelines are independent. Opening the head panel pauses the body.
   Try **Skin + skeleton**, layer opacity, manual joint controls and playback.
   The body uses the Studio full-body scene, including streamed poses. A prepared
   right-arm replay needs a compatible skin, inverse bind frames and sleeve.
+  Switching between compatible surfaces preserves the camera, timeline,
+  selected EMG channel, sleeve mode and opacity. Optional reprojection is
+  limited to 128 MiB of expanded scene data.
   Other clips retain their original surface. In a browser, append `#gnm` to
   the Studio URL to start with GNM on compatible clips.
 * Select **GNM Head** and drag or scroll on the model. Use **Manual** for
@@ -60,9 +63,10 @@ with a grid layout and matching contact count can show illustrative contacts.
 The transfer uses a nominal 92 mm outer-eye span and a 32 degree cheek
 tangent angle. It preserves the supplied row and column counts and checks
 neighbor distances against the specified pitches. A neutral fit exceeding
-15% of the smaller pitch is omitted. If an expression exceeds that tolerance,
-a rigid fit preserves the neutral grid and the panel reports its maximum
-shift from the moving surface. Pads have a small display offset. This panel
+15% of the smaller pitch is omitted. Above 10%, neighboring contacts move
+toward the requested spacing. If all edges exceed 15% or any still exceed
+15% after adjustment, a rigid fit preserves the neutral grid. The panel
+reports the largest correction in millimeters. Pads have a small display offset. This panel
 shows no facial EMG amplitudes or inferred muscle activation.
 
 ## Model provenance

@@ -69,18 +69,13 @@ async function show(next, force = false) {
     if (generation !== selected) return;
     const offered = configuration.gnm?.includes(key);
     get("gnmChoice").hidden = !offered;
-    const google = offered && get("gnmBody").value === "google" ? await gnmSurface(key) : null;
+    const google = offered && get("gnmBody").value === "google" ? await gnmSurface(key, scene) : null;
     if (generation !== selected) return;
     const recordedArm = mode === "playback" && ["arm", "arm-raw", "full"].includes(get("clip").value);
     // Pre-baked replays can also carry the retired head and neck binding.
     const upper = mode !== "playback" || get("clip").value === "body" || scene.jointClip;
-    activeBodyScene = upper && !google ? scene : null;
+    activeBodyScene = upper ? scene : null;
     const surface = google || (upper ? selectedSurface(scene) : null);
-    nameSurface(surface);
-    if (google) {
-      get("maleSkin").textContent = "GNM skin";
-      get("maleSkin").title = "Google GNM v4 preview · retargeted to MyoSim";
-    }
     const retired = !scene.skin?.sleeve && scene.skin?.profile !== "makehuman-male-v1" &&
       scene.skin?.tracks.some(track => ["skin/neck", "skin/head"].includes(track));
     let installed = scene;
@@ -90,12 +85,9 @@ async function show(next, force = false) {
       installed = {...scene, skin};
     } else if (surface || retired) installed = {...scene, skin:surface};
     window.poseRenderer.install(installed, recordedArm);
+    nameSurface(scene.skin?.sleeve ? installed.skin : surface);
     get("displayGroup").hidden = !upper && !scene.skin?.sleeve;
     if (scene.skin?.sleeve) {
-      get("maleSkin").hidden = get("alignment").hidden = false;
-      get("maleSkin").textContent = google ? "GNM arm" : "Arm skin";
-      get("maleSkin").title = google ? "Illustrative fit · sleeve vertices moved up to " +
-        google.sleeve.gnmShiftMm[2].toFixed(1) + " mm from the original binding" : "Skin registered to this sleeve";
       for (const button of get("displays").querySelectorAll("button"))
         button.setAttribute("aria-pressed", String(button.dataset.display === "skin"));
     }
