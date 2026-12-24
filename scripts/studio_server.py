@@ -55,18 +55,31 @@ def load_upper_replay(path):
 
 def upper_body_scene(skin_path, avatar_profile="male"):
     from setup_makehuman import resources
+    from anatomy_library import library_path
+    from pose_studio.gnm import asset
 
     model = display_model(myo_sim.load(MODELS["full"])[0])
     data = mj.MjData(model)
+    gnm = None
+    root = library_path().parent
+    if asset(root, "body").is_file():
+        from anatomy_gnm import body
+        try:
+            gnm = body(root, model, load_exo_helpers().pack)
+        except (ValueError, OSError) as error:
+            print(f"GNM Body unavailable: {error}", flush=True)
     # Interpolate the optional demo between sparse keyframes. Live frames use full FK.
     times = np.linspace(0., POSE_DURATION_S, 31)
     scene = capture_scene(
         model, data, times, lambda _i, t: demo_pose(model, data, t),
         description="Simulated arm and finger motion on the full MyoSim body.",
         camera=CAMERA, studio_layers=True, male_root=resources(), path_samples=12,
+        extra_tracks=gnm["tracks"] if gnm else (),
     )
     scene["model"] = MODELS["full"]
     scene["proportions"] = "adult-male-v1"
+    if gnm:
+        scene["gnmSkin"] = gnm
     return scene
 
 
@@ -722,6 +735,7 @@ def renderer_with_studio_hooks():
       requestDraw();
     },
     play() { setPlaying(true); },
+    isPlaying() { return playing; },
     pose(frame) {
       livePose = {...frame, poses: new Map(Object.entries(frame.poses).map(([id, p]) => [id, fromPose(...p)]))};
       requestDraw();
@@ -787,7 +801,8 @@ def studio_script():
         (UI / "anatomy.js").read_bytes(), (UI / "garment.js").read_bytes(),
         (UI / "inspection.js").read_bytes(), (UI / "signals.js").read_bytes(),
         renderer_with_studio_hooks().encode(), (UI / "avatars.js").read_bytes(),
-        (UI / "studio_muscle.js").read_bytes(), (UI / "studio.js").read_bytes(),
+        (UI / "studio_muscle.js").read_bytes(), (UI / "gnm.js").read_bytes(),
+        (UI / "studio.js").read_bytes(),
     ])
 
 
@@ -796,13 +811,20 @@ class StudioServer(ThreadingHTTPServer):
 
 
 def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_profile="male",
-          stream_port=None, ready=None, muscle_replay=None):
+          stream_port=None, ready=None, muscle_replay=None, gnm_face=None):
+    from anatomy_library import library_path
+    from pose_studio.gnm import asset
+    root = library_path().parent
+    gnm_skin = None
     if body_replay is None:
         scene = upper_body_scene(skin_path, avatar_profile)
+        gnm_skin = scene.pop("gnmSkin", None)
         upper = encode_scene(scene)
     else:
         upper, scene = load_upper_replay(body_replay)
     live = LiveUpperBody(scene)
+    if gnm_skin:
+        live.skin.update({key: live.model.body(key[5:]).id for key in gnm_skin["tracks"]})
     from pose_stream import BodyStream
     connection_lock, import_lock = Lock(), Lock()
     stream = None
@@ -876,6 +898,28 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
         sleeve_channels = json.loads(gzip.decompress(muscle["/muscle/replay"][1]))["channels"]
         if len(set(sleeve_channels)) != len(sleeve_channels):
             raise ValueError("Duplicate sleeve labels")
+    if gnm_skin:
+        pages["/gnm/body"] = ("application/json", encode_scene(gnm_skin), "gzip")
+        from anatomy_gnm import body
+        for key, clip in (arm_clips or {}).items():
+            try:
+                original = json.loads(gzip.decompress(clip)).get("skin")
+                if original and original.get("sleeve") and original.get("inverseFrames"):
+                    fitted = body(root, live.render_model, live.exo.pack, original)
+                    pages["/gnm/"+key] = ("application/json", encode_scene(fitted), "gzip")
+            except (ValueError, KeyError, OSError, IndexError, TypeError, AttributeError, np.linalg.LinAlgError) as error:
+                print(f"GNM replay unavailable for {key}: {error}", flush=True)
+    if asset(root,"openxr_head").is_file():
+        from pose_studio.gnm_head import head
+        try:
+            payload = head(root, live.exo.pack, gnm_face)
+            pages["/gnm/head"] = ("application/json", encode_scene(payload), "gzip")
+        except (ValueError, KeyError, OSError) as error:
+            if gnm_face:
+                raise
+            print(f"GNM Head unavailable: {error}", flush=True)
+    elif gnm_face:
+        raise ValueError("Install the GNM OpenXR Head asset for --gnm-face")
     pages["/favicon.ico"] = ("image/x-icon", b"", None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
@@ -900,6 +944,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             if self.headers.get("Host") in hosts and self.path == "/api/controls":
                 controls = dict(sides=live.controls, hand=hand_clip is not None, arm="arm" in (arm_clips or {}),
                                 muscleViz=bool(muscle), muscleLinked=muscle_linked,
+                                gnm=[k[5:] for k in pages if k.startswith("/gnm/")],
                                 full="full" in (arm_clips or {}), avatar=avatar_profile,
                                 streamPort=stream_port, mavis=stream_port,
                                 connectionError=connection_error, lastPort=last_port,
@@ -1024,6 +1069,7 @@ def main(argv=None, ready=None):
     parser.add_argument("--full-recording", type=Path, help="Optional full take with tracking gaps marked")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
     parser.add_argument("--muscle-replay", type=Path, help="Optional prepared Muscle Viz replay JSON.gz")
+    parser.add_argument("--gnm-face", type=Path, help="Prepared FaceEMG JSON.gz for Google GNM Head")
     parser.add_argument("--full-scene", type=Path, help="Optional previously baked full-take scene JSON.gz")
     parser.add_argument("--full-sleeve-recording", type=Path, help="Optional full-take sleeve RMS")
     parser.add_argument("--full-sleeve-placement", type=Path, help="Optional camera-derived placement for the full take")
@@ -1104,6 +1150,8 @@ def main(argv=None, ready=None):
     if args.full_scene:
         arm["full"] = args.full_scene.read_bytes()
     options = {"muscle_replay": args.muscle_replay} if args.muscle_replay else {}
+    if args.gnm_face:
+        options["gnm_face"] = args.gnm_face
     serve(args.port, args.body_replay, hand, arm, skin, args.avatar_profile, args.stream_port, ready, **options)
 
 

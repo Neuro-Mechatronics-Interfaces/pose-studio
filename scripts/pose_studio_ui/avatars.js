@@ -48,6 +48,7 @@ function nameSurface(surface) {
 }
 
 async function selectRig() {
+  get("gnmBody").value = "default";
   const select = get("rigChoice");
   const custom = avatarLibrary.get(select.value);
   get("removeRig").disabled = !custom;

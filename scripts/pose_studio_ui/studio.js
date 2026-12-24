@@ -64,19 +64,28 @@ async function show(next, force = false) {
   get("poseMode").setAttribute("aria-pressed", String(mode === "pose"));
   status("Loading motion");
   try {
-    const scene = await clip(mode === "playback" ? get("clip").value : "body");
+    const key = mode === "playback" ? get("clip").value : "body";
+    const scene = await clip(key);
+    if (generation !== selected) return;
+    const offered = configuration.gnm?.includes(key);
+    get("gnmChoice").hidden = !offered;
+    const google = offered && get("gnmBody").value === "google" ? await gnmSurface(key) : null;
     if (generation !== selected) return;
     const recordedArm = mode === "playback" && ["arm", "arm-raw", "full"].includes(get("clip").value);
     // Pre-baked replays can also carry the retired head and neck binding.
     const upper = mode !== "playback" || get("clip").value === "body" || scene.jointClip;
-    activeBodyScene = upper ? scene : null;
-    const surface = upper ? selectedSurface(scene) : null;
+    activeBodyScene = upper && !google ? scene : null;
+    const surface = google || (upper ? selectedSurface(scene) : null);
     nameSurface(surface);
+    if (google) {
+      get("maleSkin").textContent = "GNM skin";
+      get("maleSkin").title = "Google GNM v4 preview · retargeted to MyoSim";
+    }
     const retired = !scene.skin?.sleeve && scene.skin?.profile !== "makehuman-male-v1" &&
       scene.skin?.tracks.some(track => ["skin/neck", "skin/head"].includes(track));
     let installed = scene;
     if (scene.skin?.sleeve) {
-      const skin = AnatomyGeometry.replaySkin(scene.skin, scene.tracks, scene.times.length);
+      const skin = AnatomyGeometry.replaySkin(google || scene.skin, scene.tracks, scene.times.length);
       StudioInspection.validate(scene.inspection, scene.times, skin.sleeve);
       installed = {...scene, skin};
     } else if (surface || retired) installed = {...scene, skin:surface};
@@ -84,8 +93,9 @@ async function show(next, force = false) {
     get("displayGroup").hidden = !upper && !scene.skin?.sleeve;
     if (scene.skin?.sleeve) {
       get("maleSkin").hidden = get("alignment").hidden = false;
-      get("maleSkin").textContent = "Arm skin";
-      get("maleSkin").title = "Skin registered to this sleeve";
+      get("maleSkin").textContent = google ? "GNM arm" : "Arm skin";
+      get("maleSkin").title = google ? "Illustrative fit · sleeve vertices moved up to " +
+        google.sleeve.gnmShiftMm[2].toFixed(1) + " mm from the original binding" : "Skin registered to this sleeve";
       for (const button of get("displays").querySelectorAll("button"))
         button.setAttribute("aria-pressed", String(button.dataset.display === "skin"));
     }
@@ -243,6 +253,7 @@ async function initialize() {
   resetPose();
   setupSettings();
   await setupAvatars();
+  setupGNM();
   get("playbackMode").onclick = () => show("playback");
   get("poseMode").onclick = () => show("pose");
   get("clip").onchange = () => show("playback");

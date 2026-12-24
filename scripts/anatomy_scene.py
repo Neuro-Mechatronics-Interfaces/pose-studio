@@ -61,7 +61,7 @@ def tendon_regions(model, tendon):
 
 def capture_scene(model, data, times, apply_frame, *, description, camera, include_tendons=True,
                   overlay=None, include_mesh=None, studio_layers=False, skin_path=None, sleeve=None,
-                  avatar_profile="male", path_samples=None, male_root=None):
+                  avatar_profile="male", path_samples=None, male_root=None, extra_tracks=()):
     exo = load_exo_helpers()
     apply_frame(0, times[0])
     vertices, parts, mesh_ids, mesh_tracks = [], [], [], []
@@ -113,6 +113,8 @@ def capture_scene(model, data, times, apply_frame, *, description, camera, inclu
         skin["profile"] = "standard"
     if skin is not None:
         body_tracks = {name: (body, []) for name, body in bindings.items()}
+    for track in extra_tracks:
+        body_tracks.setdefault(track, (model.body(track.removeprefix("skin/")).id, []))
     paths = {int(i): [] for i in tendon_ids}
     sample_count = path_samples or (24 if studio_layers else 16)
     for frame, t in enumerate(times):

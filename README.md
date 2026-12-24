@@ -266,6 +266,9 @@ Open the generated `index.html` in a WebGL2 browser. The upper-body composition 
 
 ### Interactive Pose Studio
 
+For an optional retargeted body surface, cheek-grid playback and interactive
+OpenXR facial expressions, see [Google GNM setup and limitations](docs/gnm.md).
+
 The Session controls sit above the **Controls** and **Settings** tabs.
 Use **Controls** for display layers, manual joint controls and playback.
 Camera and **Fit view** stay above the model. **Settings** includes four panels.

@@ -28,6 +28,9 @@
       </nav>
       <div id="livePage" class="page">
       <fieldset id="displayGroup"><legend>Anatomy</legend>
+      <label id="gnmChoice" hidden>Surface
+        <select id="gnmBody"><option value="default">Studio default</option><option value="google">Google GNM Body · preview</option></select>
+      </label>
       <div id="displays" class="tabs" role="group" aria-label="Anatomy display">
         <button id="maleSkin" hidden data-display="skin">Skin · Male</button>
         <button id="alignment" hidden data-display="alignment">Skin + skeleton</button>
@@ -168,6 +171,7 @@
     </aside>
     <section aria-label="3D anatomy">
       <div class="toolbar"><button id="drawer" hidden>Controls</button><strong>3D view</strong><span id="source"></span>
+        <button id="gnmHead" hidden>GNM Head</button>
         <button class="primary" id="muscleViz" hidden>Muscle Viz</button>
         <select aria-label="Camera" id="view"><option value="orbit">Oblique</option><option value="dorsal">Front</option><option value="side">Side</option><option value="palmar">Back</option></select>
         <button id="fit" disabled>Fit view</button>
@@ -205,6 +209,26 @@
     </div>
   </main>
   <dialog id="muscleDialog"><iframe id="musclePanel" title="Muscle Viz"></iframe></dialog>
+  <dialog id="gnmDialog" aria-labelledby="gnmTitle">
+    <div class="gnm-layout">
+      <header><h2 id="gnmTitle">Google GNM Head</h2><span>OpenXR · v4</span><button id="gnmBack">Back to Studio</button></header>
+      <div id="gnmStage">
+        <canvas id="gnmCanvas" aria-label="3D face, drag to orbit and scroll to zoom"></canvas>
+        <button id="gnmReset">Reset view</button>
+      </div>
+      <div id="gnmControls">
+        <h3>Expression</h3>
+        <div class="tabs"><button id="gnmManual">Manual</button><button id="gnmReplay" hidden>Replay</button></div>
+        <div id="gnmSliders"></div>
+        <label id="gnmPadsRow" hidden><input type="checkbox" id="gnmPads" checked> Cheek grids</label>
+        <p id="gnmNote"></p><p id="gnmQuality"></p>
+      </div>
+      <div id="gnmTimeline" hidden><button id="gnmPlay">Play</button>
+        <input type="range" id="gnmSeek" min="0" step="1" value="0" aria-label="Facial replay frame">
+        <output id="gnmTime"></output>
+      </div>
+    </div>
+  </dialog>
   <dialog id="registration">
     <form method="dialog"><button>Close</button></form>
     <h2>Registration review</h2>

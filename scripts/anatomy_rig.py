@@ -64,6 +64,12 @@ def basis(primary, secondary):
 
 def registration(glb, rest):
     roles = humanoid(glb)
+    return register_skeleton(roles, {k: glb.world[v][:3, 3] for k, v in roles.items()},
+                             lambda name: rest.body(name).xpos)
+
+
+def register_skeleton(roles, source, target):
+    """Map a named humanoid bind skeleton in metres to MyoSim body origins."""
     chains = {}
     required = ["hips", "spine", "head"]
     for side in ("left", "right"):
@@ -79,14 +85,12 @@ def registration(glb, rest):
                          ("…" if len(missing) > 6 else ""))
     if len(set(roles[k] for k in required)) != len(required):
         raise ValueError("Each humanoid bone needs its own node.")
-    source = {k: glb.world[v][:3, 3] for k, v in roles.items()}
     hip = (source["leftUpperLeg"] + source["rightUpperLeg"]) / 2
     across = source["leftUpperArm"] - source["rightUpperArm"]
     up = (source["leftUpperArm"] + source["rightUpperArm"]) / 2 - hip
     # Anatomical left is +X, posterior +Y, up +Z. Infer yaw and scale
     # from the bind skeleton, including any armature parent transforms.
     frame = basis(across, up)[:, [0, 2, 1]].T * np.array([[1], [-1], [1]])
-    target = lambda name: rest.body(name).xpos
     base = (target("femur_r") + target("femur_l")) / 2
     scale = (target("humerus_r")[2] - base[2]) / np.linalg.norm(up)
     src = {k: (p - hip) @ frame.T * scale + base for k, p in source.items()}
