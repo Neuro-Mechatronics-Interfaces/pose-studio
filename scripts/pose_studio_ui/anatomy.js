@@ -224,7 +224,7 @@ const AnatomyGeometry = (() => {
     }
   }
 
-  function skinVertices(skin, poses, armMuscleVertices, contours) {
+  function skinVertices(skin, poses, armMuscleVertices, contours, tissue) {
     const {tracks, faces, positions, normals, vertices} = skin;
     const matrices = tracks.map(name => poses.get(name));
     if (matrices.some(matrix => !matrix)) return null;
@@ -232,6 +232,7 @@ const AnatomyGeometry = (() => {
     deformSkin(skin, matrices);
     if (contours) shapeContours(skin, poses, contours);
     guardArmSkin(skin, poses, armMuscleVertices);
+    tissue?.apply();
     for (let i = 0; i < faces.length; i += 3) {
       const a = faces[i] * 3, b = faces[i + 1] * 3, c = faces[i + 2] * 3;
       const bx = positions[b] - positions[a], by = positions[b + 1] - positions[a + 1];
@@ -364,7 +365,7 @@ const AnatomyGeometry = (() => {
 
   // Derive a local interpolation stencil on the original skin in millimetres.
   // Never interpolate between strips, or across a missing nearest electrode.
-  function surfaceNeighbors(sleeve, skin) {
+  function sleeveAnchors(sleeve, skin) {
     const points = skin.rest || skin.positions;
     const {indices, weights, contacts, groups} = sleeve;
     function anchor(i) {
@@ -381,6 +382,12 @@ const AnatomyGeometry = (() => {
       sizes[id]++;
     });
     centers.forEach((p,id) => p.forEach((v,k) => { p[k] = v/sizes[id]; }));
+    return {centers, anchor};
+  }
+
+  function surfaceNeighbors(sleeve, skin) {
+    const {contacts, groups} = sleeve;
+    const {centers, anchor} = sleeveAnchors(sleeve, skin);
     return Array.from(contacts,(id,i) => {
       if (id >= 0) return null;
       const p = anchor(i);
@@ -472,7 +479,7 @@ const AnatomyGeometry = (() => {
     return start;
   }
 
-  function appendMuscle(belly, tendons, used, path, points, contour) {
+  function appendMuscle(belly, tendons, used, path, points, contour, forearm) {
     if (!points) return;
     const point = t => {
       const at = t * (path.count - 1), lo = Math.floor(at), mix = at - lo;
@@ -493,6 +500,13 @@ const AnatomyGeometry = (() => {
       return cord + (width - cord) * Math.sin(Math.PI * phase) ** .78;
     };
     if (contour) rings.forEach((center, i) => contour.push([...center, profile(i / (bellyRings - 1))]));
+    if (forearm) {
+      // Use the very same belly profile and shortening as the muscle layer.
+      for (let i=1; i<bellyRings-1; i+=2) {
+        const radiusHere = profile(i / (bellyRings-1));
+        forearm.push([...rings[i], radiusHere, width - radius]);
+      }
+    }
     if (!belly) return;
     used.belly = appendTube(belly, used.belly, rings, profile, thickness);
     used.tendons = appendTube(tendons, used.tendons, centers(.014, a + .01, tendonRings),
@@ -502,5 +516,5 @@ const AnatomyGeometry = (() => {
   }
 
   return {skinLayer, decodeSkin, skinVertices, decodeSleeve, sleeveVertices, replaySkin, amplitude, electrodeColor,
-    pathPoints, tubeVertices, tendonVertices, appendMuscle};
+    pathPoints, tubeVertices, tendonVertices, appendMuscle, sleeveAnchors};
 })();

@@ -39,6 +39,17 @@
         <button data-display="paths">Tendon paths</button>
         <button data-display="combined">Combined</button>
       </div>
+      <div id="tissuePanel" hidden>
+        <label>Skin motion
+          <select id="tissueMode">
+            <option value="base">Original skin</option>
+            <option value="contact">Finger contact</option>
+            <option value="muscle" selected>Contact + muscle</option>
+            <option value="rms">Contact + muscle + RMS</option>
+          </select>
+        </label>
+        <small id="tissueNote"></small>
+      </div>
       </fieldset>
       <fieldset id="regions" hidden>
         <legend>Body regions</legend>

@@ -86,6 +86,37 @@ toward the requested spacing. If all edges exceed 15% or any still exceed
 reports the largest correction in millimeters. Pads have a small display offset. This panel
 shows no facial EMG amplitudes or inferred muscle activation.
 
+## Skin motion
+
+Choose **Google GNM Body** and use **Skin motion** to compare the same pose.
+
+- **Original skin** shows the baseline joint deformation.
+- **Finger contact** adjusts the display mesh between nearby finger surfaces
+  and relaxes local creases. It uses fixed rings of vertices on each digit and
+  a bounded correction toward a plane between neighboring centerlines. Deep
+  overlaps, palm contact and crossed joints can remain. The recorded angles
+  and the simulation are unaffected.
+- **Contact + muscle** is the default for supported right-arm sleeve replays.
+  The forearm follows the same modeled belly profiles and path shortening
+  used for the muscle layer, including when that layer is hidden.
+- **Contact + muscle + RMS** adds a local illustrative lift around valid
+  sleeve samples using the recording's amplitude scale. Missing samples add
+  no lift. The combined radial displacement is capped at 3 mm and fades at
+  each joint. The sleeve follows the final skin. Avoid interpreting this
+  effect as measured tissue displacement, force or a verified mapping from
+  electrodes to individual muscles.
+
+For offline calibration add `--fit-forearm` to a `--full-recording` export.
+Use the matching `--full-sleeve-recording`, `--full-sleeve-placement` and
+`--skin-avatar` for a sleeve replay. Write to a new `--export-session` path.
+The fit uses the median elbow to hand-wrist distance after excluding estimated
+wrists, missing points, wrist disagreements of 85 mm or more, and outliers.
+It requires at least 30 retained samples, rejects high scatter and limits
+length changes to 20%. It adjusts only the forward-kinematics display copy
+after tracking. The fit summarizes the full take and must stay out of
+held-out accuracy evaluation and online prediction. Rebuild the paired
+Muscle Viz replay against the new scene before using synchronized playback.
+
 ## Model provenance
 
 See [Google GNM](https://github.com/google/gnm), the

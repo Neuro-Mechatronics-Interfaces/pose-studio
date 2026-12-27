@@ -416,6 +416,8 @@ def renderer_with_studio_hooks():
     return renderer[:renderer.index(marker)] + """
   let livePose = null;
   let skin = null;
+  let tissue = null;
+  let armFit = null;
   const avatarForms = new Map();
   let sleeve = null;
   let armBasis = null;
@@ -511,9 +513,38 @@ def renderer_with_studio_hooks():
     gl.disableVertexAttribArray(2);
   }
 
+  function tissueNote() {
+    const mode = $("tissueMode").value;
+    const fit = Number.isFinite(armFit?.fittedMm) ? "Optical fit " + armFit.fittedMm.toFixed(1) + " mm · " : "";
+    $("tissueNote").textContent = fit + ({
+      base:"Joint motion only", contact:"Approximate finger contact",
+      muscle:"Modeled muscle contours", rms:"RMS illustration · pad order provisional"
+    })[mode];
+  }
+
+  function configureTissue() {
+    tissue = StudioTissue.bind(skin, sleeve);
+    $("tissuePanel").hidden = !tissue;
+    if (!tissue) return;
+    const paths = muscleGroups.get("Arm muscle volumes")?.paths || [];
+    const forearm = sleeve && paths.some(path => StudioTissue.armPath(path.id));
+    const select = $("tissueMode");
+    for (const opt of select.options) {
+      opt.disabled = !forearm && ["muscle","rms"].includes(opt.value);
+      opt.hidden = opt.disabled;
+    }
+    select.value = forearm ? "muscle" : "contact";
+    tissueNote();
+  }
+  $("tissueMode").onchange = () => { tissueNote(); requestDraw(); };
+
   function anatomyParts(frame, poses) {
     const parts = [];
     const wantsSkin = skin && (opacityOf(AnatomyGeometry.skinLayer) || sleeveVisible());
+    const mode = $("tissueMode").value;
+    const active = wantsSkin && tissue && mode !== "base" ? tissue : null;
+    const rings = active && sleeve && mode !== "contact" ? [] : null;
+    if (active) Object.assign(active, {poses, frame, rings, rms: mode === "rms"});
     let armEnvelope = null;
     const contours = wantsSkin && skin.profile === "makehuman-male-v1" ? new Map() : null;
     for (const [name, group] of muscleGroups) {
@@ -522,14 +553,17 @@ def renderer_with_studio_hooks():
       // Keep the recorded registration on the baked skin. Illustrative muscle
       // contours can displace that surface even when the layer is invisible.
       const fitArm = wantsSkin && !sleeve && !skin.material && name === "Arm muscle volumes";
-      if (!visible && !fitArm && !contours) continue;
+      const shape = rings && name === "Arm muscle volumes";
+      if (!visible && !fitArm && !contours && !shape) continue;
       const used = {belly: 0, tendons: 0};
       for (const path of group.paths) {
         const contour = contours && path.contour;
-        if (!visible && !fitArm && !contour) continue;
+        const forearm = shape && StudioTissue.armPath(path.id);
+        if (!visible && !fitArm && !contour && !forearm) continue;
         if (contour && !contours.has(contour)) contours.set(contour, []);
         AnatomyGeometry.appendMuscle(visible || fitArm ? group.vertices : null, group.tendons, used, path,
-          AnatomyGeometry.pathPoints(path, frame, livePose), contour ? contours.get(contour) : null);
+          AnatomyGeometry.pathPoints(path, frame, livePose), contour ? contours.get(contour) : null,
+          forearm ? rings : null);
       }
       if (fitArm) armEnvelope = group.vertices.subarray(0, used.belly);
       if (visible && used.belly) parts.push(anatomyPart(name, [.74, .265, .235], group.vertices, used.belly));
@@ -538,7 +572,7 @@ def renderer_with_studio_hooks():
       }
     }
     if (wantsSkin) {
-      const surface = AnatomyGeometry.skinVertices(skin, poses, armEnvelope, contours);
+      const surface = AnatomyGeometry.skinVertices(skin, poses, armEnvelope, contours, active);
       if (surface?.length) parts.push(anatomyPart(AnatomyGeometry.skinLayer, [.84, .62, .50], surface, surface.length));
     }
     return parts;
@@ -687,6 +721,8 @@ def renderer_with_studio_hooks():
       const prior = layerPreferences.get(name);
       if (prior) [checkbox.checked, opacity.value] = prior;
     }
+    armFit = raw.forearmFit;
+    configureTissue();
     if (skin) layers.get(AnatomyGeometry.skinLayer).opacity.dispatchEvent(new Event("input"));
     $("surfaceNote").hidden = !skin && !muscleGroups.size;
     fit();
@@ -715,6 +751,7 @@ def renderer_with_studio_hooks():
       if (next.material) garment.filter(next, regions.map(regionVisible));
       skin = next;
       applyAvatarForms(raw);
+      configureTissue();
       requestDraw();
     },
     regions(visible) {
@@ -806,7 +843,7 @@ def studio_script():
     # WebView with only the controls or only the renderer installed.
     return b"\n;\n".join([
         (UI / "settings.js").read_bytes(), (VIEWER / "scene.js").read_bytes(),
-        (UI / "anatomy.js").read_bytes(), (UI / "garment.js").read_bytes(),
+        (UI / "anatomy.js").read_bytes(), (UI / "tissue.js").read_bytes(), (UI / "garment.js").read_bytes(),
         (UI / "inspection.js").read_bytes(), (UI / "signals.js").read_bytes(),
         renderer_with_studio_hooks().encode(), (UI / "avatars.js").read_bytes(),
         (UI / "studio_muscle.js").read_bytes(), (UI / "gnm.js").read_bytes(),
@@ -1085,6 +1122,8 @@ def main(argv=None, ready=None):
     parser.add_argument("--recording", type=Path, help="Optional landmark orientation NPZ for recorded hand playback")
     parser.add_argument("--arm-recording", type=Path, help="Optional synchronized arm and hand landmark clip NPZ")
     parser.add_argument("--full-recording", type=Path, help="Optional full take with tracking gaps marked")
+    parser.add_argument("--fit-forearm", action="store_true",
+                        help="Fit the display forearm length from observed full-take landmarks")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
     parser.add_argument("--muscle-replay", type=Path, help="Optional prepared Muscle Viz replay JSON.gz")
     parser.add_argument("--gnm-face", type=Path, help="Prepared FaceEMG JSON.gz for Google GNM Head")
@@ -1100,6 +1139,8 @@ def main(argv=None, ready=None):
     parser.add_argument("--stream", "--mavis", dest="stream_port", type=int, nargs="?", const=SAVED_STREAM, metavar="UDP_PORT",
                         help="Restore the saved UDP listener (initially 5011), or override its port for this run")
     args = parser.parse_args(argv)
+    if args.fit_forearm and not args.full_recording:
+        parser.error("--fit-forearm requires --full-recording")
     if args.stream_port is not None and args.stream_port is not SAVED_STREAM and not 1024 <= args.stream_port <= 65535:
         parser.error("Use a UDP port between 1024 and 65535")
     if not 1024 <= args.port <= 65535:
@@ -1154,7 +1195,7 @@ def main(argv=None, ready=None):
             if args.full_sleeve_placement:
                 full_sleeve.update(load_placement(args.full_sleeve_placement, args.full_recording))
         arm["full"] = recorded_timeline(load_timeline(args.full_recording), CAMERA, skin, full_sleeve,
-                                        args.avatar_profile)
+                                        args.avatar_profile, fit_forearm=args.fit_forearm)
     if args.export_session:
         with args.export_session.open("xb") as output:
             try:
