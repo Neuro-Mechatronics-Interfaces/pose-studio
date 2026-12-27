@@ -86,6 +86,31 @@ toward the requested spacing. If all edges exceed 15% or any still exceed
 reports the largest correction in millimeters. Pads have a small display offset. This panel
 shows no facial EMG amplitudes or inferred muscle activation.
 
+## Finger contact during reconstruction
+
+For a new offline replay, add `--finger-contact` to a `--full-recording`
+export. This runs after landmark fitting, before any display scaling and
+before generating bone, muscle and skin tracks. The optical fit remains
+the starting point on every frame. The contact pass uses sampled finger
+volumes, a palm clearance constraint and the model's hinge axes and limits.
+It bounds the angle changes and leaves wrist and arm coordinates alone.
+The dimensions are template estimates. Intersections can remain during
+deep flexion or crossed fingers. This feature does not infer missing motion.
+
+The exported session records the method and number of adjusted frames.
+**Joint constraints only** turns off additional skin corrections on this
+replay. To compare the optical poses themselves, export a second scene
+without `--finger-contact`. Preserve the original for motion analysis.
+Existing scenes and live input keep their original joint trajectories.
+
+For new strip sleeve exports, placement files supply the camera-derived
+axial extent. The default neutral pose centers the middle strip over
+brachioradialis with zero imposed roll and twist. Neighboring strips are
+spaced by equal fractions of the local skin perimeter. This allows some
+curvature on a tapered arm. All contacts then move with the skin.
+The original camera roll and twist are saved in `cameraAnglesDeg`.
+Use `--camera-strip-angles` to reproduce the previous angle fit.
+
 ## Skin motion
 
 Choose **Google GNM Body** and use **Skin motion** to compare the same pose.

@@ -48,7 +48,7 @@ def inspection_tracks(hand, imputed):
 
 
 def recorded_timeline(recording, camera, skin_path=None, sleeve=None, avatar_profile="male",
-                      *, fit_forearm=False):
+                      *, fit_forearm=False, finger_contact=False):
     times, body, hand, imputed, label = recording
     if fit_forearm:
         from anatomy_calibration import calibrated_arm, estimate_length
@@ -127,6 +127,14 @@ def recorded_timeline(recording, camera, skin_path=None, sleeve=None, avatar_pro
 
     print(f"{label} | {len(times)} frames | {times[-1]:.2f} seconds | fitted {dict(counts)}", flush=True)
 
+    if finger_contact:
+        from pose_studio.finger_contact import constrain_sequence
+
+        corrected = constrain_sequence(tracker.pose_model, poses)
+        changed = int(np.any(corrected != poses, axis=1).sum())
+        poses = corrected
+        print(f"Joint contact constraints adjusted {changed}/{len(poses)} frames", flush=True)
+
     if fit_forearm:
         model, fit = calibrated_arm(model, fit)
         data = mj.MjData(model)
@@ -141,6 +149,8 @@ def recorded_timeline(recording, camera, skin_path=None, sleeve=None, avatar_pro
         camera=camera, studio_layers=True, skin_path=skin_path, sleeve=sleeve,
         avatar_profile=avatar_profile, path_samples=12)
     scene["inspection"] = inspection
+    if finger_contact:
+        scene["fingerContact"] = dict(method="joint-projection-v1", adjustedFrames=changed)
     if fit_forearm:
         scene["forearmFit"] = fit
     scene["motionQuality"] = quality

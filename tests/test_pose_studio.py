@@ -165,7 +165,13 @@ def test_sleeve_camera_fit_is_specific_to_the_arm_recording(monkeypatch, tmp_pat
                     backing_fractions=[.20, .83], roll_deg=23, twist_deg=34,
                     summary="Camera fit", binding="Nominal pads")
     placement.write_text(json.dumps(contents), encoding="utf-8")
-    assert load_placement(placement, arm)["fractions"] == (.20, .83)
+    neutral = load_placement(placement, arm)
+    assert neutral["fractions"] == (.20, .83)
+    assert neutral["roll_deg"] == neutral["twist_deg"] == 0.
+    assert neutral["camera_angles_deg"] == [23., 34.]
+    camera = load_placement(placement, arm, camera_angles=True)
+    assert (camera["roll_deg"], camera["twist_deg"]) == (23., 34.)
+    assert camera["fractions"] == neutral["fractions"]
     arm.write_bytes(b"a different arm clip")
     with pytest.raises(ValueError, match="different arm recording"):
         load_placement(placement, arm)

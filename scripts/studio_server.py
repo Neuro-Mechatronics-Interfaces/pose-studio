@@ -418,6 +418,7 @@ def renderer_with_studio_hooks():
   let skin = null;
   let tissue = null;
   let armFit = null;
+  let jointContact = false;
   const avatarForms = new Map();
   let sleeve = null;
   let armBasis = null;
@@ -516,7 +517,7 @@ def renderer_with_studio_hooks():
   function tissueNote() {
     const mode = $("tissueMode").value;
     const fit = Number.isFinite(armFit?.fittedMm) ? "Optical fit " + armFit.fittedMm.toFixed(1) + " mm · " : "";
-    $("tissueNote").textContent = fit + ({
+    $("tissueNote").textContent = fit + (jointContact ? "Joint constraints · " : "") + ({
       base:"Joint motion only", contact:"Approximate finger contact",
       muscle:"Modeled muscle contours", rms:"RMS illustration · pad order provisional"
     })[mode];
@@ -529,6 +530,7 @@ def renderer_with_studio_hooks():
     const paths = muscleGroups.get("Arm muscle volumes")?.paths || [];
     const forearm = sleeve && paths.some(path => StudioTissue.armPath(path.id));
     const select = $("tissueMode");
+    select.options[0].textContent = jointContact ? "Joint constraints only" : "Original skin";
     for (const opt of select.options) {
       opt.disabled = !forearm && ["muscle","rms"].includes(opt.value);
       opt.hidden = opt.disabled;
@@ -722,6 +724,7 @@ def renderer_with_studio_hooks():
       if (prior) [checkbox.checked, opacity.value] = prior;
     }
     armFit = raw.forearmFit;
+    jointContact = raw.fingerContact?.method === "joint-projection-v1";
     configureTissue();
     if (skin) layers.get(AnatomyGeometry.skinLayer).opacity.dispatchEvent(new Event("input"));
     $("surfaceNote").hidden = !skin && !muscleGroups.size;
@@ -1124,6 +1127,10 @@ def main(argv=None, ready=None):
     parser.add_argument("--full-recording", type=Path, help="Optional full take with tracking gaps marked")
     parser.add_argument("--fit-forearm", action="store_true",
                         help="Fit the display forearm length from observed full-take landmarks")
+    parser.add_argument("--finger-contact", action="store_true",
+                        help="Constrain fitted finger joints before rendering the full recording")
+    parser.add_argument("--camera-strip-angles", action="store_true",
+                        help="Use camera roll and twist instead of the neutral strip orientation")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
     parser.add_argument("--muscle-replay", type=Path, help="Optional prepared Muscle Viz replay JSON.gz")
     parser.add_argument("--gnm-face", type=Path, help="Prepared FaceEMG JSON.gz for Google GNM Head")
@@ -1141,6 +1148,10 @@ def main(argv=None, ready=None):
     args = parser.parse_args(argv)
     if args.fit_forearm and not args.full_recording:
         parser.error("--fit-forearm requires --full-recording")
+    if args.finger_contact and not args.full_recording:
+        parser.error("--finger-contact requires --full-recording")
+    if args.camera_strip_angles and not (args.sleeve_placement or args.full_sleeve_placement):
+        parser.error("--camera-strip-angles requires a sleeve placement file")
     if args.stream_port is not None and args.stream_port is not SAVED_STREAM and not 1024 <= args.stream_port <= 65535:
         parser.error("Use a UDP port between 1024 and 65535")
     if not 1024 <= args.port <= 65535:
@@ -1161,7 +1172,8 @@ def main(argv=None, ready=None):
                 or (args.sleeve_wrist_offset_mm is not None and not np.isfinite(args.sleeve_wrist_offset_mm))):
             parser.error("Sleeve placement offsets must be finite")
         if args.sleeve_placement:
-            sleeve.update(load_placement(args.sleeve_placement, args.arm_recording))
+            sleeve.update(load_placement(args.sleeve_placement, args.arm_recording,
+                                         camera_angles=args.camera_strip_angles))
         if args.sleeve_roll_deg is not None:
             sleeve["roll_deg"] = args.sleeve_roll_deg
         sleeve["wrist_offset_mm"] = args.sleeve_wrist_offset_mm
@@ -1193,9 +1205,11 @@ def main(argv=None, ready=None):
 
             full_sleeve = load_sleeve(args.full_sleeve_recording, args.full_recording)
             if args.full_sleeve_placement:
-                full_sleeve.update(load_placement(args.full_sleeve_placement, args.full_recording))
+                full_sleeve.update(load_placement(args.full_sleeve_placement, args.full_recording,
+                                                  camera_angles=args.camera_strip_angles))
         arm["full"] = recorded_timeline(load_timeline(args.full_recording), CAMERA, skin, full_sleeve,
-                                        args.avatar_profile, fit_forearm=args.fit_forearm)
+                                        args.avatar_profile, fit_forearm=args.fit_forearm,
+                                        finger_contact=args.finger_contact)
     if args.export_session:
         with args.export_session.open("xb") as output:
             try:
