@@ -192,7 +192,9 @@ For a new checkout, run these commands from the project root in PowerShell.
 
 **Skin · Male** uses the [MakeHuman CC0 graphical assets](https://github.com/makehumancommunity/makehuman/blob/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/LICENSE.md).
 The setup script verifies the pinned files against `models/manifests/makehuman.json`
-and stores them in the sibling `External_Resources` folder. The fit averages
+and stores them in the same local library as GNM (`POSE_STUDIO_HOME` or,
+in a checkout, the sibling `External_Resources/PoseStudio` folder). Existing
+verified assets under `External_Resources` remain available. The fit averages
 the three adult male base targets and applies 35% of the athletic shape target.
 The full-body MyoSim composition includes the torso and both articulated arms.
 The shorts use a fitted surface material with a printed waistband. The logo

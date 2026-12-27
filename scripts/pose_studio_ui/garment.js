@@ -7,6 +7,7 @@ const StudioGarment = {
     const mask = gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), "bodyMask");
     const tiles = gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), "avatarTiles");
     const gnm = gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), "gnmBody");
+    const cut = gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), "legacyArmCut");
     const imported = gl.createTexture();
     let active = null;
     const canvas = document.createElement("canvas");
@@ -41,6 +42,7 @@ const StudioGarment = {
         }
         active = skin.atlas;
         gl.uniform1i(gnm, skin.profile === "gnm-v4" ? 1 : 0);
+        gl.uniform1i(cut, skin.profile === "legacy-arm-cut" ? 1 : 0);
         const faces = skin.allFaces;
         gl.uniform4iv(mask, visible.map(Number));
         // Keep boundary triangles for exact clipping in the fragment shader.

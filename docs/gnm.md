@@ -51,12 +51,29 @@ skeleton with up to four influences per vertex and a separate radius twist.
 It does not run learned pose correctives, estimate a person's body shape or
 change the hand reconstruction. Inspect overlap at extreme joint angles.
 
-For compatible arm clips, Studio fits the forearm radius to the original
-skin in bind space and reprojects existing sleeve vertices onto nearby
+Full-body registration uses the displayed skeleton's skull, ribs and feet.
+It matches reference-pose extents, which cannot establish tissue thickness
+or exclude collisions while moving. The skinning weights blend flexion over
+the elbow, and the finger weights use only connected mesh neighbors. The
+body mesh and the recording remain separate.
+
+For compatible arm clips, Studio fits the radius using only reference vertices
+with at least 50% combined right ulna and radius influence. The adjustment
+tapers at both joints. Existing sleeve vertices are projected onto nearby
 triangles. The skin button tooltip reports maximum displacement in mm.
 This describes a change of surface, not measured placement accuracy. The
 replay retains its original contact identities, RMS values and validity masks.
-A displacement above 25 mm disables this preview for that clip.
+A displacement above 25 mm disables this preview for that clip. On older
+right-arm clips with a retired torso binding the default view also trims
+the open shoulder at mid-humerus when no sleeve contact would be cut.
+The trim only affects display.
+
+For visual checks, rotate the elbow to view both sides with the sleeve
+hidden, then enable **Skin + skeleton** and **Inspect physical depth**.
+Check the straightest and most flexed poses and the thumb and finger webs.
+Sharp changes in adjacent face normals are useful warning signs. They can
+also occur at genuine creases, so inspect the rendered pose before drawing
+conclusions.
 
 The OpenXR panel drives nine shape deltas. Only explicit geometry previews
 with a grid layout and matching contact count can show illustrative contacts.

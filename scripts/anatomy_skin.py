@@ -8,6 +8,8 @@ import mujoco as mj
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from anatomy_blend import elbow_weights
+
 
 DEFAULT_AVATAR = (Path(__file__).resolve().parents[2]
                   / "myoverse_app/app/assets/web/avatar.glb")
@@ -136,11 +138,14 @@ def fit_arm_contour(vertices, weights, model, rest, body_index):
 
 def blend_forearm_twist(vertices, weights, model, rest, bind_bodies):
     """Share forearm skin rotation between the ulna and the rotating radius."""
+    names = [model.body(i).name for i in bind_bodies]
     for side in ("r", "l"):
         ulna, radius, wrist = [mj.mj_name2id(model, mj.mjtObj.mjOBJ_BODY, f"{name}_{side}")
                               for name in ("ulna", "radius", "lunate")]
         if ulna not in bind_bodies or min(radius, wrist) < 0:
             continue
+        if f"humerus_{side}" in names:
+            elbow_weights(vertices, weights, names, "_" + side, lambda key: rest.body(key).xpos)
         axis = rest.xpos[wrist] - rest.xpos[ulna]
         station = np.clip((vertices - rest.xpos[ulna]) @ axis / (axis @ axis), 0., 1.)
         spin = (.10 + .82 * station) * weights[:, bind_bodies.index(ulna)]

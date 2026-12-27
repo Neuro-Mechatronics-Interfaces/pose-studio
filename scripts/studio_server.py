@@ -391,7 +391,7 @@ def renderer_with_studio_hooks():
         ('      center = lo.map((v, i) => (v + hi[i]) / 2);',
          '      center = lo.map((v, i) => (v + hi[i]) / 2);\n'
          '      const midline = livePose?.centerX ?? poses.get("skin/sacrum")?.[12];\n'
-         '      if (skin?.material && Number.isFinite(midline)) {\n'
+         '      if (skin?.material && !sleeve && Number.isFinite(midline)) {\n'
          '        const half = Math.max(hi[0] - midline, midline - lo[0]);\n'
          '        center[0] = midline; lo[0] = midline - half; hi[0] = midline + half;\n'
          '      }'),

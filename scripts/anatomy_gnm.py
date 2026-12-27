@@ -2,9 +2,12 @@
 from base64 import b64decode
 
 import numpy as np
+from scipy.sparse import csr_matrix, diags
+from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 
 from pose_studio.gnm import load
+from anatomy_blend import elbow_weights
 
 
 def roles():
@@ -74,17 +77,125 @@ def fit_sleeve_radius(vertices, original, wrist, elbow):
         return np.column_stack((height,direction*.04)), radius
 
     old = unpack(original["restPoints"]).reshape(-1,3)/1000
+    bones = unpack(original["bone"]).reshape(len(old), 4)
+    weights = unpack(original["weight"]).reshape(len(old), 4)
+    tracks = original["tracks"]
+    if (not np.isfinite(bones).all() or (bones % 1).any() or (bones < 0).any()
+            or (bones >= len(tracks)).any() or not np.isfinite(weights).all()):
+        raise ValueError("Invalid sleeve skin influences")
+    # Older scenes retain hidden torso geometry beside the arm. In cylindrical
+    # coordinates those vertices can be closer than the actual forearm skin.
+    forearm = np.isin(tracks, ["skin/ulna_r", "skin/radius_r"])[bones.astype(int)]
     src, radii = cylindrical(old)
-    use = (src[:,0] > .005) & (src[:,0] < length+.01) & (radii < .092)
+    use = ((weights * forearm).sum(1) >= .5) & (src[:,0] > .005) & (src[:,0] < length+.01) & (radii < .092)
     if use.sum() < 8:
         raise ValueError("Insufficient reference forearm vertices")
     query, current = cylindrical(vertices)
-    distance, index = cKDTree(src[use]).query(query,k=8)
-    w = 1/(.001+distance)**2
-    wanted = (w*radii[use][index]).sum(1)/w.sum(1)
-    fade = np.clip(np.minimum(query[:,0]/.042,(length+.03-query[:,0])/.044),0,1)
-    change = np.clip(wanted-current,-.018,.018)*fade*(current<.083)
+    distance, index = cKDTree(src[use]).query(query, k=min(32, use.sum()))
+    w = np.exp(-.5 * (distance / .015)**2)
+    wanted = np.divide((w*radii[use][index]).sum(1), w.sum(1), out=current.copy(), where=w.sum(1)>1e-8)
+    t = np.clip(np.minimum(query[:,0]/.050, (length-query[:,0])/.070), 0, 1)
+    change = np.clip(wanted-current, -.018, .018)*t*t*(3-2*t)
     return vertices + query[:,1:]*(change/.04)[:,None]
+
+
+def relax_registration(source, fitted, faces, transforms):
+    """Reconcile offsets where neighboring vertices use different segment scales.
+
+    A screened Poisson solve preserves local shape at the knuckles. Each face
+    predicts its three edge vectors using the mean of its joint transforms.
+    Only connected vertices share these constraints, never adjacent fingers.
+    """
+    a, b, c = np.vstack((faces, faces[:, [1, 2, 0]], faces[:, [2, 0, 1]])).T
+    ac, bc = source[a] - source[c], source[b] - source[c]
+    area2 = np.linalg.norm(np.cross(ac, bc), axis=1)
+    cot = .5 * np.einsum("ij,ij->i", ac, bc) / np.maximum(area2, 1e-12)
+    gradients = np.tile(transforms[faces].mean(1), (3, 1, 1))
+    delta = np.einsum("ijk,ik->ij", gradients, source[a] - source[b])
+    offsets = np.zeros_like(fitted)
+    np.add.at(offsets, a, cot[:, None] * delta)
+    np.add.at(offsets, b, -cot[:, None] * delta)
+    graph = csr_matrix((np.r_[cot, cot], (np.r_[a, b], np.r_[b, a])), shape=(len(fitted),)*2)
+    # Reduce anchoring in dense mesh patches (<20 mm² per vertex) where
+    # independent bone offsets can exceed the size of the triangles.
+    area = np.bincount(a, weights=area2, minlength=len(fitted)) / 6
+    anchor = np.where(area < 20e-6, .004, .05)
+    laplacian = diags(np.asarray(graph.sum(1)).ravel() + anchor) - graph
+    points = spsolve(laplacian.tocsc(), offsets + anchor[:, None] * fitted)
+    if not np.isfinite(points).all():
+        raise ValueError("Invalid GNM surface registration")
+    return points
+
+
+def register_trunk_and_feet(model, rest, points, weights, tracks):
+    """Match visible MyoSim meshes, not joint origins (notably neck and heel)."""
+    from anatomy_registration import bounds, ramp
+    from anatomy_skin import bone_cloud
+
+    def landmarks(track, *parts):
+        surface = points[weights[:, tracks.index(track)] > .5]
+        meshes = [model.geom(i).name for i in np.flatnonzero(model.geom_group == 0)
+                  if model.body(model.geom_bodyid[i]).name in parts]
+        bones = bone_cloud(model, rest, meshes)
+        if not len(surface) or bones is None:
+            raise ValueError(f"Missing GNM registration landmarks for {track}")
+        return *bounds(surface), *bounds(bones)
+
+    scalp, size, skull, span = landmarks("head", "head")
+    chest, extent, ribs, cage = landmarks("torso", "torso")
+    pelvis, _, hip, _ = landmarks("sacrum", "sacrum", "pelvis")
+    # Absolute dimensions are in metres. Keep the head rigidly aligned above
+    # the jaw and distribute the depth mismatch over the upper back and neck.
+    x = abs(points[:, 0] - hip[0])
+    z = points[:, 2]
+    crown = skull + (points - scalp) * ((span + [.035, .043, .020]) / size)
+    trunk = points.copy()
+    trunk[:, 1] = ribs[1] + (points[:, 1] - chest[1]) * (cage[1] + .070) / extent[1]
+    trunk[:, 0] = ribs[0] + (points[:, 0] - chest[0]) * .94
+    waist = ramp(z, pelvis[2] - .06, chest[2] - .08)
+    base = points + ramp(z, pelvis[2] - .18, pelvis[2])[:, None] * [0, hip[1] - pelvis[1], 0]
+    trunk = base + waist[:, None] * (trunk - base)
+    neck = ramp(z, chest[2] + .035, scalp[2] - size[2]/2)
+    trunk += neck[:, None] * (crown - trunk)
+    shoulder = rest.body("humerus_r").xpos[2]
+    reach = ramp(z, shoulder - .30, shoulder)
+    midline = 1 - ramp(x, .175 - .069*reach, .275 - .035*reach)
+    result = points + midline[:, None] * (trunk - points)
+    for side in ("_r", "_l"):
+        foot, shin = "calcn" + side, "tibia" + side
+        origin, size, center, span = landmarks(foot, foot, "talus" + side, "toes" + side)
+        target = center + (points - origin) * ((span + [.024, .038, .029]) / size)
+        target[:, 2] += .0005
+        lower = weights[:, tracks.index(foot)] + weights[:, tracks.index(shin)]
+        fade = 1 - ramp(z, origin[2] + size[2]/2, origin[2] + size[2]/2 + .14)
+        result += (lower * fade)[:, None] * (target - points)
+    return result
+
+
+def blend_knuckles(weights, tracks, faces):
+    """Reduce abrupt changes of influence on the webbing between digits.
+
+    Diffuse only over mesh edges, separately from the fitted vertex positions.
+    Keep the fingertip anchors and all non-finger vertices fixed.
+    """
+    fingers = [k for k, name in enumerate(tracks)
+               if name.startswith(("firstmc_", "proximal_thumb_", "distal_thumb_"))
+               or name[0].isdigit() or name.startswith(("midph", "distph"))]
+    distal = [k for k in fingers if tracks[k].startswith(("distph", "distal_thumb_"))]
+    if not fingers:
+        return
+    active = (weights[:, fingers].sum(1) > .001) & (weights[:, distal].sum(1) < .99)
+    if not active.any():
+        return
+    graph = csr_matrix((np.ones(faces.size), (faces.ravel(), np.roll(faces, 1, axis=1).ravel())),
+                       shape=(len(weights),)*2)
+    graph = (graph + graph.T)[active]
+    graph.data.fill(1.)
+    degree = np.asarray(graph.sum(1))
+    if (degree == 0).any():
+        raise ValueError("Disconnected GNM finger vertex")
+    for _ in range(16):
+        weights[active] = .5 * (weights[active] + (graph @ weights) / degree)
 
 
 def arm_cut(vertices, faces, weights, shoulder, elbow):
@@ -175,6 +286,7 @@ def body(root, model, pack, original=None):
             raise ValueError("Missing right-arm binding")
     xyz = v @ rot.T + offset
     fitted = np.zeros_like(xyz)
+    transforms = np.zeros((len(xyz), 3, 3))
     weights = np.zeros((len(xyz), len(tracks)))
     for name, share in zip(names, skin):
         bone, transform, shift, _ = mapping[name]
@@ -183,19 +295,24 @@ def body(root, model, pack, original=None):
         mask = share > 0
         weights[:,tracks.index(bone)] += share
         fitted[mask] += (xyz[mask] @ transform.T + shift) * share[mask,None]
+        transforms[mask] += transform * share[mask,None,None]
     total = weights.sum(1)
     faces = faces[(total[faces] > .61).all(1)]
     used, inverse = np.unique(faces, return_inverse=True)
     faces = inverse.reshape(-1,3)
-    xyz = v[used]
     fitted = fitted[used] / total[used,None]
+    fitted = relax_registration(xyz[used], fitted, faces, transforms[used] / total[used,None,None])
+    xyz = v[used]
     weights = weights[used] / total[used,None]
     if frames:
         fitted, faces, weights = arm_cut(fitted, faces, weights, target("humerus_r"), target("ulna_r"))
         fitted = fit_sleeve_radius(fitted,original,target("lunate_r"),target("ulna_r"))
+    else:
+        fitted = register_trunk_and_feet(model, rest, fitted, weights, tracks)
     for side in ("_r","_l"):
         if "ulna"+side not in tracks or (frames and "radius"+side not in frames):
             continue
+        elbow_weights(fitted, weights, tracks, side, target)
         elbow = target("ulna"+side)
         axis = target("lunate"+side)-elbow
         u = np.clip((fitted-elbow) @ axis / (axis@axis), 0, 1)
@@ -204,6 +321,7 @@ def body(root, model, pack, original=None):
         weights[:,column] -= spin
         weights = np.column_stack((weights,spin))
         tracks.append("radius"+side)
+    blend_knuckles(weights, tracks, faces)
     bone = np.argsort(-weights, axis=1)[:,:4]
     weight = np.take_along_axis(weights, bone, axis=1)
     weight /= weight.sum(1,keepdims=True)

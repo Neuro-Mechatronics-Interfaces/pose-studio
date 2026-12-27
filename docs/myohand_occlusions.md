@@ -4,8 +4,10 @@ Use this workflow to compare finger joint predictions and simulated motion again
 
 ## Setup
 
-Use `pose-studio[desktop]` and the MaViS build containing the experimental
-`handtrack.processing._emg_occlusion` module. The packages install independently.
+Use `pose-studio[desktop]`. Generating angle predictions also requires the MaViS
+build containing the experimental `handtrack.processing._emg_occlusion` module.
+You can run `--stage muscle` on saved predictions and score existing results
+without installing MaViS.
 Keep participant manifests, baseline arrays and results outside both repositories.
 Use absolute paths and fresh output directories.
 

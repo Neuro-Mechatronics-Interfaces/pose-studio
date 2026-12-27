@@ -3,9 +3,14 @@ uniform sampler2D printAtlas;
 uniform float avatarTiles;
 uniform bvec4 bodyMask;
 uniform bool gnmBody;
+uniform bool legacyArmCut;
 
 // Coordinates are millimetres in the unposed mesh, relative to its centre line.
 vec3 surfaceTint(vec3 p, vec3 skinColor) {
+    if (legacyArmCut) {
+        if (p.x < 0.) discard;
+        return skinColor;
+    }
     if (gnmBody) {
         float x = abs(p.x), y = p.y;
         int region = y > 1480. ? 0 : (x > 200. && y > 720. ? 2 : (y < 1000. ? 3 : 1));

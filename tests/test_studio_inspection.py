@@ -53,6 +53,9 @@ const skin = {
   local:pack(new Array(48).fill(0)), sleeve:raw
 };
 const arm = AnatomyGeometry.replaySkin(skin,{"skin/neck":true,"skin/ulna_r":true},4);
+for(const weights of [[0,0,0,0], [1.1,-.1,0,0], [NaN,0,0,0], [.5,0,0,0]])
+  assert.throws(()=>AnatomyGeometry.decodeSkin({...skin, weight:pack(Array(4).fill(weights).flat())}));
+assert.throws(()=>AnatomyGeometry.decodeSkin({...skin,material:pack([1,2]),regions:pack([1,2])}));
 assert.deepEqual([...AnatomyGeometry.decodeSkin(arm).faces],[0,1,2]);
 assert.equal(arm.sleeve,raw);
 assert.throws(()=>AnatomyGeometry.replaySkin(skin,{},4));

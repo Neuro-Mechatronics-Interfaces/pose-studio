@@ -13,7 +13,9 @@ from pose_studio import gnm, gnm_head
 from pose_studio.face_grids import FaceGrid, grid_pitch_error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from anatomy_gnm import arm_cut, project, rebind, unpack
+from anatomy_blend import elbow_weights
+from anatomy_gnm import (arm_cut, blend_knuckles, fit_sleeve_radius, project,
+                         rebind, relax_registration, unpack)
 
 
 def pack(array):
@@ -102,6 +104,88 @@ def test_cut_preserves_weight_sum_and_triangle_direction():
     assert len(faces) == 2 and x[:, 1].min() == pytest.approx(.085)
     a, b, c = x[faces].transpose(1, 0, 2)
     assert (np.cross(b - a, c - a)[:, 2] < 0).all()
+
+
+def test_radius_fit_ignores_hidden_torso_even_when_it_is_closer():
+    height = np.linspace(.04, .20, 16)
+    cloud = np.column_stack((height*0 + .04, height*0, height))
+    # Identical axial and angular coordinates but twice the forearm radius.
+    torso = cloud * [2, 1, 1]
+    bones = np.zeros((32, 4))
+    bones[16:, 0] = 1
+    old = dict(tracks=["skin/ulna_r", "skin/sacrum"], bone=pack(bones),
+               weight=pack(np.tile([1, 0, 0, 0], (32, 1))),
+               restPoints=pack(np.vstack((cloud, torso))*1000))
+    sample = np.array([[.045, 0, .12], [.045, 0, .26], [.045, 0, 0]])
+    adjusted = fit_sleeve_radius(sample, old, np.zeros(3), np.array([0., 0., .26]))
+    np.testing.assert_allclose(adjusted[:, 0], [.04, .045, .045], atol=1e-7)
+    with pytest.raises(ValueError, match="Insufficient"):
+        fit_sleeve_radius(sample, dict(old, tracks=["skin/head", "skin/sacrum"]),
+                          np.zeros(3), np.array([0., 0., .26]))
+
+
+def test_elbow_blend_is_continuous_and_local():
+    joints = dict(humerus_r=[0, 0, -.29], ulna_r=[0, 0, 0], lunate_r=[0, 0, .26])
+    heights = np.linspace(-.12, .12, 31)
+    p = np.column_stack((heights*0, heights*0 + .04, heights))
+    weights = np.column_stack((heights < 0, heights >= 0, heights*0))
+    weights[0] = [0, 0, 1]
+    elbow_weights(p, weights, list(joints), "_r", lambda k: np.asarray(joints[k]))
+    np.testing.assert_allclose(weights.sum(1), 1.)
+    np.testing.assert_allclose(weights[0], [0, 0, 1])
+    assert weights[15, 1] == pytest.approx(.5)
+    assert np.max(abs(np.diff(weights[:, 1]))) < .08
+
+
+def test_knuckle_weights_stay_on_connected_surface_and_leave_tips_alone():
+    weights = np.array([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.],
+                        [1., 0., 0.], [1., 0., 0.], [1., 0., 0.]])
+    before = weights.copy()
+    blend_knuckles(weights, ["lunate_r", "2proxph_r", "distph2_r"], np.array([[0, 1, 2], [3, 4, 5]]))
+    np.testing.assert_allclose(weights.sum(1), 1.)
+    np.testing.assert_array_equal(weights[[0, 2, 3, 4, 5]], before[[0, 2, 3, 4, 5]])
+    assert weights[1, 0] > 0 and weights[1, 2] > 0
+
+
+def test_mesh_fit_preserves_global_affine_motion_and_disconnected_surfaces():
+    triangle = np.array([[0., 0., 0.], [.01, 0, 0], [0, .01, 0]])
+    p = np.vstack((triangle, triangle))
+    faces = np.array([[0, 1, 2], [3, 4, 5]])
+    matrices = np.tile(np.diag([.8, 1.2, 1.]), (len(p), 1, 1))
+    target = p @ matrices[0].T
+    target[3:] += .03
+    np.testing.assert_allclose(relax_registration(p, target, faces, matrices), target, atol=1e-10)
+    disturbed = target.copy()
+    disturbed[0, 2] += .01
+    fixed = relax_registration(p, disturbed, faces, matrices)
+    np.testing.assert_allclose(fixed[3:], target[3:], atol=1e-10)
+    assert np.ptp(fixed[:3, 2]) < .001
+
+
+def test_installed_body_registration():
+    root = os.getenv("POSE_STUDIO_HOME")
+    if not root or not gnm.asset(root, "body").is_file():
+        pytest.skip("Optional GNM Body asset")
+    pytest.importorskip("mujoco")
+    myo = pytest.importorskip("myo_sim")
+    from anatomy_gnm import body
+    from anatomy_proportions import display_model
+    from anatomy_skin import bone_cloud
+    from male_surface import bind_pose
+
+    model = display_model(myo.load("myofullbody")[0])
+    rest = bind_pose(model)
+    skin = body(root, model, np.asarray)
+    np.testing.assert_allclose(skin["weight"].sum(1), 1.)
+    assert np.isfinite(skin["restPoints"]).all()
+    for part, bodies in [("head", ["head"]), ("calcn_r", ["talus_r", "calcn_r", "toes_r"]),
+                         ("calcn_l", ["talus_l", "calcn_l", "toes_l"])]:
+        index = skin["tracks"].index("skin/" + part)
+        v = skin["restPoints"][((skin["bone"] == index)*skin["weight"]).sum(1) > .5]
+        bones = 1000 * bone_cloud(model, rest, [model.geom(i).name for i in np.flatnonzero(model.geom_group == 0)
+                                                if model.body(model.geom_bodyid[i]).name in bodies])
+        assert (v.min(0) < bones.min(0)).all() and (v.max(0) > bones.max(0)).all()
+        np.testing.assert_allclose((v.max(0)+v.min(0))/2, (bones.max(0)+bones.min(0))/2, atol=2.)
 
 
 def test_projection_interior_edge_and_sleeve_metadata():
