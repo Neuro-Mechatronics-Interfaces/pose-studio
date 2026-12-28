@@ -33,7 +33,7 @@ def hand_snapshot(stream, port, live):
         if "/5 digits" not in status or " 0/5 digits" in status:
             return dict(poseStatus=prefix+" · right hand held")
         rig = fit.hands["r"]
-        angles = np.degrees(fit.target[fit.model.jnt_qposadr[rig.digits]])
+        angles = np.degrees(fit.output[fit.model.jnt_qposadr[rig.digits]])
         roll, dev, flex = np.degrees(fit.target[fit.model.jnt_qposadr[rig.wrist]])
         # Atlas inputs use positive flexion and negative pronation. MyoSim's
         # thumb MP and IP hinges have the opposite flexion sign.

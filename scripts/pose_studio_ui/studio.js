@@ -84,6 +84,8 @@ async function show(next, force = false) {
       StudioInspection.validate(scene.inspection, scene.times, skin.sleeve);
       installed = {...scene, skin};
     } else if (surface || retired) installed = {...scene, skin:surface};
+    if (mode === "stream" && configuration.fingerContact)
+      installed = {...installed, fingerContact:{method:"joint-projection-v1"}};
     window.poseRenderer.install(installed, recordedArm);
     nameSurface(scene.skin?.sleeve ? installed.skin : surface);
     get("displayGroup").hidden = !upper && !scene.skin?.sleeve;
@@ -118,7 +120,6 @@ let resetNeutral = false;
 async function followStream(selected) {
   let revision, previousLayers;
   while (selected === generation) {
-    const start = performance.now();
     const reset = resetNeutral;
     resetNeutral = false;
     try {
@@ -128,7 +129,7 @@ async function followStream(selected) {
       const frame = await json("/api/pose", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({stream: true, reset, layers, since}),
+        body: JSON.stringify({stream: true, reset, layers, since, wait:true}),
       });
       if (selected !== generation) return;
       if (frame.streamPort !== configuration.streamPort) {
@@ -142,8 +143,8 @@ async function followStream(selected) {
         previousLayers = key;
       }
       if (get("status").textContent !== frame.status) status(frame.status);
-      const interval = /^(Waiting|Stream paused)/.test(frame.status) ? 150 : 33;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, interval - (performance.now() - start))));
+      // The receiver waits for a new sample or a short timeout. Request the
+      // next pose immediately instead of imposing an additional frame delay.
     } catch (error) {
       if (selected === generation && error.message.startsWith("Stream disconnected")) {
         connectionState(null);

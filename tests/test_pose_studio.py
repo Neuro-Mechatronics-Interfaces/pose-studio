@@ -189,6 +189,16 @@ def test_stream_port_cli(monkeypatch, option):
     assert ports == [pose_studio.SAVED_STREAM, 5012]
 
 
+def test_contact_stream_cli(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import studio_server
+
+    options = {}
+    monkeypatch.setattr(studio_server, "serve", lambda *args, **kwargs: options.update(kwargs))
+    studio_server.main(["--stream", "5011", "--finger-contact"])
+    assert options["finger_contact"] is True
+
+
 def test_mavis_stream_bilateral_tracking_and_dropout(monkeypatch):
     import json
     import time

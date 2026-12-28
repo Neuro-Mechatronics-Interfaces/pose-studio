@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 mj = pytest.importorskip("mujoco")
 pytest.importorskip("myo_sim")
@@ -13,6 +14,37 @@ from pose_studio.live_pose_models import PoseModel
 @pytest.fixture(scope="module")
 def pose():
     return PoseModel("myoarm")
+
+
+def test_bilateral_contact_without_feedback(monkeypatch):
+    import myo_sim
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from pose_stream import UpperBodyFit
+
+    model, data = myo_sim.load("myofullbody")
+    fit = UpperBodyFit(model, finger_contact=True)
+    monkeypatch.setattr(fit, "_fit", lambda *args: None)
+    for solver in fit.contacts.values():
+        fit.target[solver.groups[2:4, 1]] = np.deg2rad([-12., 12.])
+    raw = fit.target.copy()
+    fit.update(None)
+    np.testing.assert_array_equal(fit.target, raw)
+    assert set(fit.contacts) == {"l", "r"}
+    for solver in fit.contacts.values():
+        gaps = []
+        for q in (raw, fit.output):
+            data.qpos[:] = q
+            mj.mj_kinematics(model, data)
+            a, b = data.xanchor[solver.anchors[2:4, 1]]
+            gaps.append(np.linalg.norm(a - b))
+        assert gaps[0] < .010 and gaps[1] > .012
+    held = fit.output.copy()
+    fit.update(None)
+    np.testing.assert_array_equal(fit.output, held)
+    fit.reset()
+    np.testing.assert_array_equal(fit.output, fit.rest)
+    assert not np.array_equal(held, fit.rest)
 
 
 def points(pose, q):

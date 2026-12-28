@@ -315,7 +315,7 @@ class LiveUpperBody:
             if stream and revision == since and not reset:
                 return dict(status=status, revision=revision)
             qpos = self.data.qpos
-            qpos[:] = stream.fit.target if stream else self.rest
+            qpos[:] = stream.fit.output if stream else self.rest
             for name, value in angles.items():
                 if name not in self.addresses or type(value) not in (int, float) or not np.isfinite(value):
                     raise ValueError(f"Invalid angle for joint {name}")
@@ -859,7 +859,7 @@ class StudioServer(ThreadingHTTPServer):
 
 
 def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_profile="male",
-          stream_port=None, ready=None, muscle_replay=None, gnm_face=None):
+          stream_port=None, ready=None, muscle_replay=None, gnm_face=None, finger_contact=False):
     from anatomy_library import library_path
     from pose_studio.gnm import asset
     root = library_path().parent
@@ -898,7 +898,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             replacement = stream
             if value != stream_port or not stream:
                 try:
-                    replacement = BodyStream(value, live.model) if value else None
+                    replacement = BodyStream(value, live.model, finger_contact=finger_contact) if value else None
                 except OSError as error:
                     raise ValueError(f"Cannot open UDP {value}. Check whether the port is in use.") from error
             if persist:
@@ -982,8 +982,18 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
+
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionError:
+                # The desktop window can close with a pose request in flight.
+                self.close_connection = True
 
         def send_bytes(self, mime, data, encoding=None, status=200):
             self.send_response(status)
@@ -1004,7 +1014,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                                 muscleViz=bool(muscle), muscleLinked=muscle_linked,
                                 gnm=[k[5:] for k in pages if k.startswith("/gnm/")],
                                 full="full" in (arm_clips or {}), avatar=avatar_profile,
-                                streamPort=stream_port, mavis=stream_port,
+                                streamPort=stream_port, mavis=stream_port, fingerContact=finger_contact,
                                 connectionError=connection_error, lastPort=last_port,
                                 library=preferences())
                 self.send_bytes("application/json", json.dumps(controls).encode())
@@ -1024,7 +1034,9 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 self.send_error(403)
                 return
             try:
-                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError("Invalid request length")
+                size = int(self.headers["Content-Length"])
                 limits = {"/api/movement": 262144, "/api/avatar": 64 << 20}
                 if not 0 < size <= limits.get(self.path, 16384):
                     raise ValueError("Invalid request length")
@@ -1087,6 +1099,10 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 if self.path == "/api/connection":
                     frame = connect(body["streamPort"] if "streamPort" in body else body["mavis"])
                 elif body.get("stream"):
+                    current = stream
+                    if (current and body.get("wait") is True and not body.get("reset")
+                            and body.get("since") is not None):
+                        current.wait_for_change(body["since"])
                     with connection_lock:
                         if not stream:
                             raise ValueError("Stream disconnected. Open Settings to reconnect.")
@@ -1099,6 +1115,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 result = json.dumps(frame, separators=(",", ":"), allow_nan=False).encode()
             except (ValueError, TypeError, KeyError, AttributeError, csv.Error, RuntimeError,
                     IndexError, OverflowError, RecursionError) as error:
+                self.close_connection = True
                 self.send_bytes("application/json", json.dumps({"error": str(error)}).encode(), status=400)
                 return
             self.send_bytes("application/json", result)
@@ -1128,7 +1145,7 @@ def main(argv=None, ready=None):
     parser.add_argument("--fit-forearm", action="store_true",
                         help="Fit the display forearm length from observed full-take landmarks")
     parser.add_argument("--finger-contact", action="store_true",
-                        help="Constrain fitted finger joints before rendering the full recording")
+                        help="Constrain finger joints for a full recording or live UDP stream")
     parser.add_argument("--camera-strip-angles", action="store_true",
                         help="Use camera roll and twist instead of the neutral strip orientation")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
@@ -1148,8 +1165,8 @@ def main(argv=None, ready=None):
     args = parser.parse_args(argv)
     if args.fit_forearm and not args.full_recording:
         parser.error("--fit-forearm requires --full-recording")
-    if args.finger_contact and not args.full_recording:
-        parser.error("--finger-contact requires --full-recording")
+    if args.finger_contact and not args.full_recording and args.stream_port is None:
+        parser.error("--finger-contact requires --full-recording or --stream")
     if args.camera_strip_angles and not (args.sleeve_placement or args.full_sleeve_placement):
         parser.error("--camera-strip-angles requires a sleeve placement file")
     if args.stream_port is not None and args.stream_port is not SAVED_STREAM and not 1024 <= args.stream_port <= 65535:
@@ -1223,6 +1240,8 @@ def main(argv=None, ready=None):
     if args.full_scene:
         arm["full"] = args.full_scene.read_bytes()
     options = {"muscle_replay": args.muscle_replay} if args.muscle_replay else {}
+    if args.finger_contact:
+        options["finger_contact"] = True
     if args.gnm_face:
         options["gnm_face"] = args.gnm_face
     serve(args.port, args.body_replay, hand, arm, skin, args.avatar_profile, args.stream_port, ready, **options)

@@ -280,6 +280,12 @@ Camera and **Fit view** stay above the model. **Settings** includes four panels.
   busy at launch, choose a free port in Settings. A failed change leaves the
   working listener in place. An explicit `--stream 5012` (legacy alias `--mavis 5012`) overrides the saved
   connection for that launch.
+  Add `--finger-contact` to `--stream 5011` for approximate joint-space
+  finger and palm contact on both hands. This changes the displayed pose
+  and Muscle Viz angles. It preserves the optical fit for the next frame
+  and holds the corrected fingers through dropouts. The live viewer takes
+  the newest sample when ready and can skip updates under load. A 50 Hz
+  sender alone does not guarantee 50 distinct displayed poses per second.
 - **Rigged avatars** imports a skinned humanoid. Choose **Active avatar** to
   swap surfaces while keeping the current pose, calibration and UDP connection.
   The last selection opens automatically, including **Studio default**.

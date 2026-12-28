@@ -21,17 +21,34 @@ class FingerContact:
     back into optical IK or modify the wrist, arm or distal joint angles.
     """
 
-    def __init__(self, pose):
-        self.model = pose.model
+    def __init__(self, pose=None, *, hand=None):
+        """Bind either a single-hand PoseModel or a bilateral rig's Hand."""
+        self.model = pose.model if hand is None else hand.model
         self.state = mj.MjData(self.model)
-        self.state.qpos[:] = pose.base
-        self.groups = np.array(pose.groups)
+        if hand is None:
+            self.state.qpos[:] = pose.base
+            self.ids = np.array(pose.groups)
+            self.origin = pose.digit_origin * 1000
+            self.basis = pose.digit_basis
+            self.tips = pose.tips
+        else:
+            from .live_pose_models import palm_frame
+
+            self.ids = hand.digits.copy()
+            self.tips = hand.tips
+            mj.mj_kinematics(self.model, self.state)
+            points = np.empty((21, 3))
+            points[0] = self.state.xanchor[hand.wrist[-1]]
+            points[1:].reshape(5, 4, 3)[:, :3] = self.state.xanchor[hand.anchors]
+            points[4::4] = self.state.site_xpos[self.tips]
+            self.origin, self.basis = palm_frame(points * 1000)
+            # The cross product used by palm_frame reverses under reflection.
+            if self.model.joint(int(self.ids[1, 0])).name.endswith("_l"):
+                self.basis[:, 2] *= -1
+        self.groups = self.model.jnt_qposadr[self.ids]
         self.joints = self.groups[:, :2]
-        self.anchors = np.array(pose.digit_anchors)
-        self.tips = pose.tips
-        self.origin = pose.digit_origin * 1000
-        self.basis = pose.digit_basis
-        self.lo, self.hi = pose.lo[self.joints], pose.hi[self.joints]
+        self.anchors = self.ids[:, [0, 2, 3]]
+        self.lo, self.hi = self.model.jnt_range[self.ids[:, :2]].transpose(2, 0, 1)
         self.limits = np.deg2rad([[6., 7.]] + [[4., 11.]] * 4)
         self.mobility = np.array([[.7, .7]] + [[.18, 1.]] * 4)
         radii = np.array([1.1, 1., 1., .98, .94])[:, None] * _RADIUS
@@ -49,12 +66,13 @@ class FingerContact:
         active = np.flatnonzero((depth > .04) & (z < 0))
         if not len(active):
             return False
-        joints = self.groups[active + 1][:, [0, 2]]
+        joints = self.ids[active + 1][:, [0, 2]]
+        addresses = self.groups[active + 1][:, [0, 2]]
         lever = tips[active, None] - d.xanchor[joints] * 1000
         grad = np.maximum(0., np.cross(d.xaxis[joints], lever) @ self.basis[:, 2])
         step = depth[active, None] * grad / (1. + (grad**2).sum(axis=1, keepdims=True))
-        lower = np.maximum(self.model.jnt_range[joints, 0], source[joints] - np.deg2rad([4., 8.]))
-        d.qpos[joints] = np.maximum(lower, d.qpos[joints] - step)
+        lower = np.maximum(self.model.jnt_range[joints, 0], source[addresses] - np.deg2rad([4., 8.]))
+        d.qpos[addresses] = np.maximum(lower, d.qpos[addresses] - step)
         return True
 
     def project(self, source):
@@ -95,7 +113,7 @@ class FingerContact:
             normal /= np.maximum(1e-8, np.linalg.norm(normal, axis=1, keepdims=True))
             # Analytic hinge Jacobians, projected onto each contact normal.
             pairs = np.stack((left, right), axis=1)
-            joints = self.joints[pairs]
+            joints = self.ids[pairs, :2]
             lever = np.stack((u, v), axis=1)[:, :, None, :] - d.xanchor[joints] * 1000
             derivative = np.cross(d.xaxis[joints], lever)
             jac = np.einsum("nijk,nk->nij", derivative, normal)

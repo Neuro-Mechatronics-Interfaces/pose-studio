@@ -2,7 +2,7 @@
 
 import json
 import socket
-from threading import Lock, Thread
+from threading import Condition, Lock, Thread
 from time import monotonic
 from itertools import count
 
@@ -55,7 +55,7 @@ def decode_points(points, count):
 class UpperBodyFit:
     """Fit in the torso frame, then rotate the entire render around the sacrum."""
 
-    def __init__(self, model):
+    def __init__(self, model, *, finger_contact=False):
         self.model = model
         self.indices = {model.joint(i).name: i for i in range(model.njnt)}
         self.lo, self.hi = np.zeros((2, model.nq))
@@ -72,6 +72,11 @@ class UpperBodyFit:
         self.coefficients[1:, driver < 0] = 0
         self.arms = {side: OpticalArm(self, side) for side in ("r", "l")}
         self.hands = {side: Hand(model, side) for side in self.arms}
+        self.contacts = {}
+        if finger_contact:
+            from pose_studio.finger_contact import FingerContact
+
+            self.contacts = {s: FingerContact(hand=h) for s, h in self.hands.items()}
         self.rest = standing_pose(model)
         self.apply_couplings(self.rest)
         self.reset()
@@ -83,6 +88,8 @@ class UpperBodyFit:
         self.rotation = np.eye(3)
         self.head = Head()
         self.target = self.rest.copy()
+        self.output = self.target.copy() if self.contacts else self.target
+        self._digits = {s: self.target[c.groups] for s, c in self.contacts.items()}
         self.status = "Waiting for both shoulders and either hips or ears"
 
     def apply_couplings(self, qpos):
@@ -110,6 +117,21 @@ class UpperBodyFit:
         return "hip + knee"
 
     def update(self, body, hands=None):
+        self._fit(body, hands)
+        # Keep contact corrections out of the next optical warm start.
+        # A missing hand retains its last constrained pose across dropouts.
+        if self.contacts:
+            output = self.target.copy()
+            for side, solver in self.contacts.items():
+                digits = self.target[solver.groups]
+                if np.array_equal(self._digits[side], digits):
+                    output[solver.groups] = self.output[solver.groups]
+                else:
+                    output[solver.groups] = solver.project(self.target)[solver.groups]
+                    self._digits[side] = digits
+            self.output = output
+
+    def _fit(self, body, hands=None):
         hands = hands or {}
         body = body.copy()
         for side, wrist in (("r", 16), ("l", 15)):
@@ -163,9 +185,10 @@ _revisions = count(1)
 class BodyStream:
     """Keep one recent sample while the renderer is busy or paused."""
 
-    def __init__(self, port, model):
-        self.fit = UpperBodyFit(model)
+    def __init__(self, port, model, *, finger_contact=False):
+        self.fit = UpperBodyFit(model, finger_contact=finger_contact)
         self.lock = Lock()
+        self.changed = Condition(self.lock)
         self.latest = None
         self.applied = None
         self.revision = next(_revisions)
@@ -200,6 +223,16 @@ class BodyStream:
                     self.gaps += 1
                 self.received += 1
                 self.latest = now, sample
+                self.changed.notify_all()
+
+    def wait_for_change(self, since, timeout=.05):
+        """Let a single pending request wake on arrival, without locking the rig."""
+        with self.changed:
+            def ready():
+                fresh = self.latest is not None and monotonic() - self.latest[0] <= .6
+                return self.revision != since or (fresh and self.latest is not self.applied)
+
+            self.changed.wait_for(ready, timeout=timeout)
 
     def diagnostics(self):
         """Receiver timing only. Never return participant IDs or landmarks."""
