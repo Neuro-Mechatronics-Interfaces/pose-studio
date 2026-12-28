@@ -80,6 +80,11 @@ async function readScene(file) {
     AnatomyGeometry.replaySkin(raw.skin, raw.tracks, raw.times.length);
     StudioInspection.validate(raw.inspection, raw.times, raw.skin.sleeve);
     delete raw.skin.alternate;
+  } else if (raw.skin?.profile === "gnm-v4") {
+    const skin = AnatomyGeometry.decodeSkin(raw.skin);
+    if (!skin.inverse || !skin.tracks.every(name => Object.hasOwn(raw.tracks, name)))
+      throw Error("Missing GNM tracks or inverse frames.");
+    delete raw.skin.alternate;
   } else if (raw.skin?.profile !== "makehuman-male-v1") {
     delete raw.skin;
   } else {

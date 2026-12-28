@@ -87,12 +87,14 @@ async function show(next, force = false) {
     if (mode === "stream" && configuration.fingerContact)
       installed = {...installed, fingerContact:{method:"joint-projection-v1"}};
     window.poseRenderer.install(installed, recordedArm);
-    nameSurface(scene.skin?.sleeve ? installed.skin : surface);
-    get("displayGroup").hidden = !upper && !scene.skin?.sleeve;
-    if (scene.skin?.sleeve) {
-      for (const button of get("displays").querySelectorAll("button"))
-        button.setAttribute("aria-pressed", String(button.dataset.display === "skin"));
+    const boundReplay = !upper && (installed.skin?.sleeve || installed.skin?.profile === "gnm-v4");
+    nameSurface(boundReplay ? installed.skin : surface);
+    get("displayGroup").hidden = !upper && !boundReplay;
+    for (const button of get("displays").querySelectorAll("button")) {
+      if (["muscles", "paths", "combined"].includes(button.dataset.display))
+        button.hidden = Boolean(boundReplay && !scene.paths?.length);
     }
+    if (boundReplay) chooseDisplay("skin");
     get("source").textContent = mode === "stream" ? "Streamed · UDP " + configuration.streamPort :
       mode === "pose" ? "Manual pose" : get("clip").selectedOptions[0].textContent;
     get("displays").hidden = get("displayGroup").hidden;

@@ -6,6 +6,9 @@ It includes the EMG2Hand research tools for hand and wrist modeling.
 See [Muscle Viz](docs/muscle_viz.md) for the optional anatomy panel, sleeve
 replay and live inputs. The [offline reconstruction guide](docs/myohand_occlusions.md)
 covers testing finger trajectories across gaps with visible frames on both sides.
+The [offline hand study](docs/offline_hand_study.md) combines camera fits and
+short-gap interpolation with per-landmark source labels. It can also evaluate
+past-only EMG bend estimates separately from the optical reconstruction.
 
 This project is under active development.
 
