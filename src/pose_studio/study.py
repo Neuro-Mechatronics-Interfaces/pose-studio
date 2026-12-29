@@ -13,6 +13,17 @@ from .study_hand import EDGES, HandScale, complete_hand, train_gaps
 def _recording(folder, entry, ports):
     with np.load(folder / entry["poses"], allow_pickle=False) as z:
         data = {key: z[key] for key in ("sdk", "times", "xyz", "used")}
+        xyz, used = data["xyz"], data["used"]
+        if (xyz.shape != (len(data["times"]), 21, 3) or used.ndim != 3
+                or used.shape[::2] != xyz.shape[:2] or used.dtype != bool):
+            raise ValueError("Invalid hand landmarks or camera membership")
+        visible = np.isfinite(xyz).all(-1)
+        if np.any(visible & (used.sum(1) < 2)):
+            raise ValueError("Optical positions require multiview support")
+        if "subjects" in z:
+            subjects = z["subjects"]
+            if subjects.shape != data["times"].shape or len(np.unique(subjects[visible.any(1)])) > 1:
+                raise ValueError("Calibrate one tracked subject at a time")
     t = data["times"]
     if data["sdk"].shape != t.shape or len(np.unique(data["sdk"])) != len(t):
         raise ValueError("Expected one distinct SDK frame ID per sample")
@@ -31,9 +42,16 @@ def _recording(folder, entry, ports):
             if not set(ports).issubset(available):
                 raise ValueError("Unknown recording port")
             use = np.isin(available, ports)
-            features = trailing_features(np.polyval(clock, e["time_s"]), e["rms_uv"][:, use], t)
-            # Keep the entire lag history inside the synchronization anchors.
-            features[(t < anchors[0, 1]+.18) | (t > anchors[-1, 1])] = np.nan
+            # Drop envelopes whose declared acquisition windows start before
+            # the first sync event, including those used by lagged features.
+            window_ms = float(info.get("window_ms", 0.))
+            if not np.isfinite(window_ms) or window_ms < 0:
+                raise ValueError("Invalid EMG window duration")
+            times = np.polyval(clock, e["time_s"])
+            rms = e["rms_uv"][:, use].astype(float)
+            rms[times - window_ms*.001*clock[0] < anchors[0, 1]] = np.nan
+            features = trailing_features(times, rms, t)
+            features[t > anchors[-1, 1]] = np.nan
             data.update(features=features, channels=names[use], clock=clock)
     return data
 

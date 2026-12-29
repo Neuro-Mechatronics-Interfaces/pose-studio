@@ -31,9 +31,9 @@ class HandScale:
             raise ValueError("Expected boolean frame x camera x landmark membership")
         a, b = EDGES.T
         length = np.linalg.norm(x[:, a] - x[:, b], axis=-1)
-        count = mask.sum(1)
         valid = np.isfinite(length) & (length > .001) & (length < .2)
-        support = np.minimum(count[:, a], count[:, b])
+        # Count only cameras that contributed to both endpoints of this edge.
+        support = (mask[:, :, a] & mask[:, :, b]).sum(1)
         views = np.where(((support >= 3) & valid).sum(0) >= 40, 3, 2)
         good = valid & (support >= views)
         if np.any(good.sum(0) < 20):

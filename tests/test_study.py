@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pose_studio.causal_bend import BendDecoder, bends_deg, trailing_features
-from pose_studio.study import build, main
+from pose_studio.study import _recording, build, main
 from pose_studio.study_hand import HandScale, complete_hand, select_replay, train_gaps
 
 
@@ -15,6 +15,47 @@ def example():
     x += t[:, None, None]*.03
     used = np.ones((len(t), 4, 21), bool)
     return t, x, used
+
+
+def test_calibration_counts_shared_camera_views():
+    _, x, used = example()
+    # Both endpoints have three views but only two in common after frame 40.
+    used[40:, 0, 0] = False
+    used[40:, 1, 1] = False
+    x[40:, 1, 0] += .03
+    scale = HandScale.fit(x, used)
+    assert scale.samples[0] == 40 and scale.min_views[0] == 3
+    assert scale.length_m[0] == pytest.approx(np.linalg.norm(x[0, 1] - x[0, 0]))
+    used[39] = used[40]
+    scale = HandScale.fit(x, used)
+    assert scale.samples[0] == len(x) and scale.min_views[0] == 2
+
+
+def test_calibration_rejects_mixed_subjects_and_nonoptical_inputs(tmp_path):
+    t, x, used = example()
+    entry = {"poses": "poses.npz"}
+    ids = np.ones(len(t), int)
+    ids[-1] = 2
+    np.savez(tmp_path / "poses.npz", xyz=x, sdk=np.arange(len(t)), subjects=ids, times=t, used=used)
+    with pytest.raises(ValueError, match="subject"):
+        _recording(tmp_path, entry, ())
+    used[10, 1:, 0] = False
+    np.savez(tmp_path / "poses.npz", xyz=x, sdk=np.arange(len(t)), times=t, used=used)
+    with pytest.raises(ValueError, match="multiview"):
+        _recording(tmp_path, entry, ())
+
+
+def test_clock_bounds_include_trailing_rms_window(tmp_path):
+    t, x, used = example()
+    np.savez(tmp_path / "poses.npz", xyz=x, sdk=np.arange(len(t)), times=t, used=used)
+    times = np.arange(260)/100
+    np.savez(tmp_path / "emg.npz", time_s=times, rms_uv=np.ones((260, 1)), channels=["A-000"])
+    entry = {"poses": "poses.npz", "emg": {"file": "emg.npz", "window_ms": 100,
+                                           "anchors_s": [[.5, .5], [2., 2.]]}}
+    f = _recording(tmp_path, entry, ["A"])["features"]
+    assert np.isnan(f[t < .76]).any(axis=1).all()
+    assert np.isfinite(f[(t > .77) & (t <= 2.)]).all()
+    assert np.isnan(f[t > 2.]).all()
 
 
 def test_short_gaps_preserve_observations_and_camera_priority():
