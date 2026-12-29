@@ -6,6 +6,9 @@ It includes the EMG2Hand research tools for hand and wrist modeling.
 See [Muscle Viz](docs/muscle_viz.md) for the optional anatomy panel, sleeve
 replay and live inputs. The [offline reconstruction guide](docs/myohand_occlusions.md)
 covers testing finger trajectories across gaps with visible frames on both sides.
+The [offline hand study](docs/offline_hand_study.md) combines camera fits and
+short-gap interpolation with per-landmark source labels. It can also evaluate
+past-only EMG bend estimates separately from the optical reconstruction.
 
 This project is under active development.
 
@@ -192,7 +195,9 @@ For a new checkout, run these commands from the project root in PowerShell.
 
 **Skin · Male** uses the [MakeHuman CC0 graphical assets](https://github.com/makehumancommunity/makehuman/blob/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/LICENSE.md).
 The setup script verifies the pinned files against `models/manifests/makehuman.json`
-and stores them in the sibling `External_Resources` folder. The fit averages
+and stores them in the same local library as GNM (`POSE_STUDIO_HOME` or,
+in a checkout, the sibling `External_Resources/PoseStudio` folder). Existing
+verified assets under `External_Resources` remain available. The fit averages
 the three adult male base targets and applies 35% of the athletic shape target.
 The full-body MyoSim composition includes the torso and both articulated arms.
 The shorts use a fitted surface material with a printed waistband. The logo
@@ -266,6 +271,9 @@ Open the generated `index.html` in a WebGL2 browser. The upper-body composition 
 
 ### Interactive Pose Studio
 
+For an optional retargeted body surface, cheek-grid playback and interactive
+OpenXR facial expressions, see [Google GNM setup and limitations](docs/gnm.md).
+
 The Session controls sit above the **Controls** and **Settings** tabs.
 Use **Controls** for display layers, manual joint controls and playback.
 Camera and **Fit view** stay above the model. **Settings** includes four panels.
@@ -275,6 +283,12 @@ Camera and **Fit view** stay above the model. **Settings** includes four panels.
   busy at launch, choose a free port in Settings. A failed change leaves the
   working listener in place. An explicit `--stream 5012` (legacy alias `--mavis 5012`) overrides the saved
   connection for that launch.
+  Add `--finger-contact` to `--stream 5011` for approximate joint-space
+  finger and palm contact on both hands. This changes the displayed pose
+  and Muscle Viz angles. It preserves the optical fit for the next frame
+  and holds the corrected fingers through dropouts. The live viewer takes
+  the newest sample when ready and can skip updates under load. A 50 Hz
+  sender alone does not guarantee 50 distinct displayed poses per second.
 - **Rigged avatars** imports a skinned humanoid. Choose **Active avatar** to
   swap surfaces while keeping the current pose, calibration and UDP connection.
   The last selection opens automatically, including **Studio default**.

@@ -1,6 +1,6 @@
 """Optional offline comparison against MaViS's saved EMG blackout benchmark.
 
-Needs emg2hand[desktop] and the experimental MaViS blackout module installed or on PYTHONPATH.
+Needs pose-studio[desktop]. Generating angle predictions also needs the MaViS blackout module.
 The two packages remain independent at install time. Write outside the checkout.
 """
 
@@ -9,8 +9,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-from handtrack.applications._playback_emg import load_emg
-from handtrack.processing._emg_occlusion import predict_fold, split_frames
 
 from emg2hand.muscle_hand import MuscleHand
 from emg2hand.myohand_trajectory import (
@@ -22,6 +20,8 @@ from emg2hand.myohand_trajectory import (
 
 
 def inputs(manifest, i):
+    from handtrack.applications._playback_emg import load_emg
+
     take = json.loads(manifest.read_text(encoding="utf-8-sig"))["takes"][i]
     if take.get("mode") != "hand" or "right" not in take.get("side", "").lower():
         raise ValueError("Expected a right hand review")
@@ -91,6 +91,16 @@ def register(kin, points, angles, times, data):
 
 
 def run_take(args, index, other=None):
+    try:
+        from handtrack.processing._emg_occlusion import predict_fold, split_frames
+    except ModuleNotFoundError as exc:
+        if not (exc.name or "").startswith("handtrack"):
+            raise
+        raise SystemExit(
+            "Angle prediction requires the MaViS study wheel with "
+            "handtrack.processing._emg_occlusion. See docs/myohand_occlusions.md."
+        ) from exc
+
     folder = args.output / f"take-{index}"
     folder.mkdir(parents=True, exist_ok=False)
     points, times, features, channels, take = inputs(args.manifest, index)

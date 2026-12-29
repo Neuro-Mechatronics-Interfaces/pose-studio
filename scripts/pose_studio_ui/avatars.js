@@ -44,10 +44,20 @@ function selectedSurface(scene) {
 function nameSurface(surface) {
   get("maleSkin").textContent = surface?.atlas ? "Skin · Imported" : "Skin · Male";
   get("maleSkin").title = surface?.atlas ? get("rigChoice").selectedOptions[0].textContent : "Studio male";
+  if (surface?.sleeve) {
+    const shift = surface.sleeve.gnmShiftMm;
+    get("maleSkin").textContent = shift ? "GNM arm" : "Arm skin";
+    get("maleSkin").title = shift ? "Illustrative fit · sleeve vertices moved up to " +
+      shift[2].toFixed(1) + " mm from the original binding" : "Skin registered to this sleeve";
+  } else if (surface?.profile === "gnm-v4") {
+    get("maleSkin").textContent = "GNM skin";
+    get("maleSkin").title = "Google GNM v4 preview · retargeted to MyoSim";
+  }
   get("maleSkin").hidden = get("alignment").hidden = !surface;
 }
 
 async function selectRig() {
+  get("gnmBody").value = "default";
   const select = get("rigChoice");
   const custom = avatarLibrary.get(select.value);
   get("removeRig").disabled = !custom;

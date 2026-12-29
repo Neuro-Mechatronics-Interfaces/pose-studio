@@ -64,31 +64,37 @@ async function show(next, force = false) {
   get("poseMode").setAttribute("aria-pressed", String(mode === "pose"));
   status("Loading motion");
   try {
-    const scene = await clip(mode === "playback" ? get("clip").value : "body");
+    const key = mode === "playback" ? get("clip").value : "body";
+    const scene = await clip(key);
+    if (generation !== selected) return;
+    const offered = configuration.gnm?.includes(key);
+    get("gnmChoice").hidden = !offered;
+    const google = offered && get("gnmBody").value === "google" ? await gnmSurface(key, scene) : null;
     if (generation !== selected) return;
     const recordedArm = mode === "playback" && ["arm", "arm-raw", "full"].includes(get("clip").value);
     // Pre-baked replays can also carry the retired head and neck binding.
     const upper = mode !== "playback" || get("clip").value === "body" || scene.jointClip;
     activeBodyScene = upper ? scene : null;
-    const surface = upper ? selectedSurface(scene) : null;
-    nameSurface(surface);
+    const surface = google || (upper ? selectedSurface(scene) : null);
     const retired = !scene.skin?.sleeve && scene.skin?.profile !== "makehuman-male-v1" &&
       scene.skin?.tracks.some(track => ["skin/neck", "skin/head"].includes(track));
     let installed = scene;
     if (scene.skin?.sleeve) {
-      const skin = AnatomyGeometry.replaySkin(scene.skin, scene.tracks, scene.times.length);
+      const skin = AnatomyGeometry.replaySkin(google || scene.skin, scene.tracks, scene.times.length);
       StudioInspection.validate(scene.inspection, scene.times, skin.sleeve);
       installed = {...scene, skin};
     } else if (surface || retired) installed = {...scene, skin:surface};
+    if (mode === "stream" && configuration.fingerContact)
+      installed = {...installed, fingerContact:{method:"joint-projection-v1"}};
     window.poseRenderer.install(installed, recordedArm);
-    get("displayGroup").hidden = !upper && !scene.skin?.sleeve;
-    if (scene.skin?.sleeve) {
-      get("maleSkin").hidden = get("alignment").hidden = false;
-      get("maleSkin").textContent = "Arm skin";
-      get("maleSkin").title = "Skin registered to this sleeve";
-      for (const button of get("displays").querySelectorAll("button"))
-        button.setAttribute("aria-pressed", String(button.dataset.display === "skin"));
+    const boundReplay = !upper && (installed.skin?.sleeve || installed.skin?.profile === "gnm-v4");
+    nameSurface(boundReplay ? installed.skin : surface);
+    get("displayGroup").hidden = !upper && !boundReplay;
+    for (const button of get("displays").querySelectorAll("button")) {
+      if (["muscles", "paths", "combined"].includes(button.dataset.display))
+        button.hidden = Boolean(boundReplay && !scene.paths?.length);
     }
+    if (boundReplay) chooseDisplay("skin");
     get("source").textContent = mode === "stream" ? "Streamed · UDP " + configuration.streamPort :
       mode === "pose" ? "Manual pose" : get("clip").selectedOptions[0].textContent;
     get("displays").hidden = get("displayGroup").hidden;
@@ -116,7 +122,6 @@ let resetNeutral = false;
 async function followStream(selected) {
   let revision, previousLayers;
   while (selected === generation) {
-    const start = performance.now();
     const reset = resetNeutral;
     resetNeutral = false;
     try {
@@ -126,7 +131,7 @@ async function followStream(selected) {
       const frame = await json("/api/pose", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({stream: true, reset, layers, since}),
+        body: JSON.stringify({stream: true, reset, layers, since, wait:true}),
       });
       if (selected !== generation) return;
       if (frame.streamPort !== configuration.streamPort) {
@@ -140,8 +145,8 @@ async function followStream(selected) {
         previousLayers = key;
       }
       if (get("status").textContent !== frame.status) status(frame.status);
-      const interval = /^(Waiting|Stream paused)/.test(frame.status) ? 150 : 33;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, interval - (performance.now() - start))));
+      // The receiver waits for a new sample or a short timeout. Request the
+      // next pose immediately instead of imposing an additional frame delay.
     } catch (error) {
       if (selected === generation && error.message.startsWith("Stream disconnected")) {
         connectionState(null);
@@ -243,6 +248,7 @@ async function initialize() {
   resetPose();
   setupSettings();
   await setupAvatars();
+  setupGNM();
   get("playbackMode").onclick = () => show("playback");
   get("poseMode").onclick = () => show("pose");
   get("clip").onchange = () => show("playback");

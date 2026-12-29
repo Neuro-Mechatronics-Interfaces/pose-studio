@@ -18,14 +18,21 @@ const AnatomyGeometry = (() => {
     const size = weight.length / 4;
     const inverse = raw.inverseFrames ? floats(raw.inverseFrames) : null;
     const rest = raw.restPoints ? floats(raw.restPoints) : null;
-    if (!size || !Number.isInteger(size) || (!inverse && local?.length !== size * 12) || bone.length !== size * 4 ||
-        faces.length % 3 || !faces.every(i => Number.isInteger(i) && i >= 0 && i < size) ||
+    if (!Array.isArray(tracks) || !tracks.length || new Set(tracks).size !== tracks.length ||
+        !size || !Number.isInteger(size) || (!inverse && local?.length !== size * 12) || bone.length !== size * 4 ||
+        !faces.length || faces.length % 3 || !faces.every(i => Number.isInteger(i) && i >= 0 && i < size) ||
+        ![inverse, rest, local].every(a => !a || a.every(Number.isFinite)) ||
+        !weight.every((w,i) => w >= 0 && w <= 1.00001 &&
+          (i % 4 || Math.abs(w + weight[i+1] + weight[i+2] + weight[i+3] - 1) < 1e-4)) ||
         !bone.every(i => Number.isInteger(i) && i >= 0 && i < tracks.length) ||
         (inverse && (inverse.length !== tracks.length * 16 || rest?.length !== size * 3))) {
       throw Error("Invalid avatar skin binding");
     }
-    return {profile: raw.profile, atlas: raw.atlas, material: raw.material && floats(raw.material),
-      regions: raw.regions && floats(raw.regions), allFaces: faces,
+    const material = raw.material && floats(raw.material), regions = raw.regions && floats(raw.regions);
+    if (material && (material.length !== size*3 || !material.every(Number.isFinite) ||
+        regions?.length !== size || !regions.every(v => Number.isInteger(v) && v >= 0 && v < 4)))
+      throw Error("Invalid skin material coordinates");
+    return {profile: raw.profile, atlas: raw.atlas, material, regions, allFaces: faces,
       tracks, faces, local, weight, bone, inverse, rest, positions: new Float32Array(size * 3),
       normals: new Float32Array(size * 3), vertices: new Float32Array(faces.length * 6)};
   }
@@ -73,7 +80,10 @@ const AnatomyGeometry = (() => {
     const joints = matrices.map((matrix, i) => dualQuaternion(
       ReplayScene.multiply(matrix, inverse.subarray(i * 16, i * 16 + 16))));
     for (let vertex = 0; vertex < positions.length / 3; vertex++) {
-      const i = vertex * 4, k = vertex * 3, first = joints[bone[i]];
+      const i = vertex * 4, k = vertex * 3;
+      let primary = i;
+      for (let j=i+1; j<i+4; j++) if (weight[j] > weight[primary]) primary = j;
+      const first = joints[bone[primary]];
       let x = 0, y = 0, z = 0, w = 0, dx = 0, dy = 0, dz = 0, dw = 0;
       for (let j = i; j < i + 4; j++) {
         if (!weight[j]) continue;
@@ -214,7 +224,7 @@ const AnatomyGeometry = (() => {
     }
   }
 
-  function skinVertices(skin, poses, armMuscleVertices, contours) {
+  function skinVertices(skin, poses, armMuscleVertices, contours, tissue) {
     const {tracks, faces, positions, normals, vertices} = skin;
     const matrices = tracks.map(name => poses.get(name));
     if (matrices.some(matrix => !matrix)) return null;
@@ -222,6 +232,7 @@ const AnatomyGeometry = (() => {
     deformSkin(skin, matrices);
     if (contours) shapeContours(skin, poses, contours);
     guardArmSkin(skin, poses, armMuscleVertices);
+    tissue?.apply();
     for (let i = 0; i < faces.length; i += 3) {
       const a = faces[i] * 3, b = faces[i + 1] * 3, c = faces[i + 2] * 3;
       const bx = positions[b] - positions[a], by = positions[b + 1] - positions[a + 1];
@@ -250,13 +261,42 @@ const AnatomyGeometry = (() => {
     return vertices;
   }
 
+  function encodeFloats(values) {
+    const bytes = new Uint8Array(new Float32Array(values).buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(binary);
+  }
+
+  // Clip the ragged shoulder left by removing the legacy torso. Use a rest-space
+  // plane so bent fingers cannot be clipped. Never trim a sleeve attachment.
+  function legacyCut(skin, sleeve) {
+    if (!skin.inverse) return {};
+    function origin(name) {
+      const i = skin.tracks.indexOf("skin/" + name + "_r") * 16;
+      if (i < 0) return null;
+      const m = skin.inverse.subarray(i, i + 16);
+      return [0,4,8].map(j => -(m[j]*m[12] + m[j+1]*m[13] + m[j+2]*m[14]));
+    }
+    const shoulder = origin("humerus"), elbow = origin("ulna");
+    if (!shoulder || !elbow) return {};
+    const axis = delta(elbow, shoulder), length = Math.hypot(...axis);
+    if (length < 1) return {};
+    const coords = new Float32Array(skin.rest.length);
+    for (let i=0; i<coords.length; i+=3) {
+      coords[i] = axis.reduce((s,v,k) => s + v*(skin.rest[i+k]-shoulder[k]),0)/length - .5*length;
+    }
+    if (sleeve.indices.some(id => coords[3*id] <= 0)) return {};
+    return {profile:"legacy-arm-cut", material:encodeFloats(coords),
+      regions:encodeFloats(new Float32Array(coords.length/3).fill(2))};
+  }
+
   // Older arm replays contain a retired torso rig. Keep the original vertex
   // numbering so the sleeve continues to reference the same skin triangles.
   function replaySkin(raw, tracks, frameCount) {
     if (!raw?.sleeve) return raw;
     const skin = decodeSkin(raw);
-    if (!skin.tracks.every(name => Object.hasOwn(tracks, name)) ||
-        ![skin.weight, skin.inverse, skin.rest, skin.local].every(a => !a || a.every(Number.isFinite)))
+    if (!skin.tracks.every(name => Object.hasOwn(tracks, name)))
       throw Error("Missing or invalid sleeve skin tracks.");
     const sleeve = decodeSleeve(raw.sleeve, skin.positions.length / 3, frameCount);
     if (!skin.tracks.some(name => ["skin/neck", "skin/head"].includes(name)) || skin.material) return raw;
@@ -269,10 +309,7 @@ const AnatomyGeometry = (() => {
     const remaining = new Set(faces);
     if (!faces.length || !sleeve.indices.every(i => remaining.has(i)))
       throw Error("This sleeve needs its original arm surface.");
-    const bytes = new Uint8Array(new Float32Array(faces).buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return {...raw, faces:btoa(binary), alternate:null};
+    return {...raw, ...legacyCut(skin, sleeve), faces:encodeFloats(faces), alternate:null};
   }
 
   function decodeSleeve(raw, vertexCount, frameCount) {
@@ -328,7 +365,7 @@ const AnatomyGeometry = (() => {
 
   // Derive a local interpolation stencil on the original skin in millimetres.
   // Never interpolate between strips, or across a missing nearest electrode.
-  function surfaceNeighbors(sleeve, skin) {
+  function sleeveAnchors(sleeve, skin) {
     const points = skin.rest || skin.positions;
     const {indices, weights, contacts, groups} = sleeve;
     function anchor(i) {
@@ -345,6 +382,12 @@ const AnatomyGeometry = (() => {
       sizes[id]++;
     });
     centers.forEach((p,id) => p.forEach((v,k) => { p[k] = v/sizes[id]; }));
+    return {centers, anchor};
+  }
+
+  function surfaceNeighbors(sleeve, skin) {
+    const {contacts, groups} = sleeve;
+    const {centers, anchor} = sleeveAnchors(sleeve, skin);
     return Array.from(contacts,(id,i) => {
       if (id >= 0) return null;
       const p = anchor(i);
@@ -436,7 +479,7 @@ const AnatomyGeometry = (() => {
     return start;
   }
 
-  function appendMuscle(belly, tendons, used, path, points, contour) {
+  function appendMuscle(belly, tendons, used, path, points, contour, forearm) {
     if (!points) return;
     const point = t => {
       const at = t * (path.count - 1), lo = Math.floor(at), mix = at - lo;
@@ -457,6 +500,13 @@ const AnatomyGeometry = (() => {
       return cord + (width - cord) * Math.sin(Math.PI * phase) ** .78;
     };
     if (contour) rings.forEach((center, i) => contour.push([...center, profile(i / (bellyRings - 1))]));
+    if (forearm) {
+      // Use the very same belly profile and shortening as the muscle layer.
+      for (let i=1; i<bellyRings-1; i+=2) {
+        const radiusHere = profile(i / (bellyRings-1));
+        forearm.push([...rings[i], radiusHere, width - radius]);
+      }
+    }
     if (!belly) return;
     used.belly = appendTube(belly, used.belly, rings, profile, thickness);
     used.tendons = appendTube(tendons, used.tendons, centers(.014, a + .01, tendonRings),
@@ -466,5 +516,5 @@ const AnatomyGeometry = (() => {
   }
 
   return {skinLayer, decodeSkin, skinVertices, decodeSleeve, sleeveVertices, replaySkin, amplitude, electrodeColor,
-    pathPoints, tubeVertices, tendonVertices, appendMuscle};
+    pathPoints, tubeVertices, tendonVertices, appendMuscle, sleeveAnchors};
 })();

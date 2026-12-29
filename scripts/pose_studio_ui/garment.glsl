@@ -2,9 +2,30 @@ uniform bool dressed;
 uniform sampler2D printAtlas;
 uniform float avatarTiles;
 uniform bvec4 bodyMask;
+uniform bool gnmBody;
+uniform bool legacyArmCut;
 
 // Coordinates are millimetres in the unposed mesh, relative to its centre line.
 vec3 surfaceTint(vec3 p, vec3 skinColor) {
+    if (legacyArmCut) {
+        if (p.x < 0.) discard;
+        return skinColor;
+    }
+    if (gnmBody) {
+        float x = abs(p.x), y = p.y;
+        int region = y > 1480. ? 0 : (x > 200. && y > 720. ? 2 : (y < 1000. ? 3 : 1));
+        if (!bodyMask[region]) discard;
+        if (y > 9000.) {
+            float r = length(vec2(p.x, y - 10000.));
+            return r < 2.6 ? vec3(.04) : r < 5.5 ? vec3(.19,.28,.27) : vec3(.88,.86,.82);
+        }
+        float collar = 1465. - 43. * (1. - smoothstep(0., 84., x));
+        if (x < 265. && y > 1000. && y < collar)
+            return y > collar-10. || x > 255. ? vec3(.12,.29,.32) : vec3(.20,.43,.47);
+        if (x < 295. && y > 620. && y <= 1000.)
+            return y > 968. || y < 636. ? vec3(.11,.15,.20) : vec3(.21,.26,.32);
+        return vec3(.86,.66,.54);
+    }
     if (avatarTiles > 0.0) {
         float tile = floor(p.z + .5);
         vec2 origin = vec2(mod(tile, avatarTiles), floor(tile / avatarTiles));

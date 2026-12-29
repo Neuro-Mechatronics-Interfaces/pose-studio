@@ -9,6 +9,30 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node required for browser-module checks")
+def test_standalone_gnm_hand_import():
+    ui = SCRIPTS / "pose_studio_ui"
+    settings = (ui / "settings.js").read_text(encoding="utf8")
+    source = (ui / "anatomy.js").read_text(encoding="utf8")
+    reader = settings[settings.index("async function readScene"):settings.index("async function importClip")]
+    checks = """
+const assert = require('node:assert/strict');
+const ReplayScene = {decode() {}};
+const pack = a => Buffer.from(new Float32Array(a).buffer).toString('base64');
+const skin = {profile:'gnm-v4', tracks:['finger'], faces:pack([0,1,2]),
+  weight:pack([1,0,0,0,1,0,0,0,1,0,0,0]), bone:pack(new Array(12).fill(0)),
+  inverseFrames:pack(new Array(16).fill(0)), restPoints:pack(new Array(9).fill(0))};
+function file(tracks){
+  return Object.assign(new Blob([JSON.stringify({skin,tracks})]), {name:'hand.json'});
+}
+(async()=>{
+  assert.equal((await readScene(file({finger:true}))).skin.profile,'gnm-v4');
+  await assert.rejects(readScene(file({})),/Missing GNM/);
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    subprocess.run(["node"], input=source + "\n" + reader + checks, text=True, check=True)
+
+
 def test_gap_uses_original_fingertips_and_mask(monkeypatch):
     pytest.importorskip("mujoco")
     pytest.importorskip("myo_sim")
@@ -53,6 +77,9 @@ const skin = {
   local:pack(new Array(48).fill(0)), sleeve:raw
 };
 const arm = AnatomyGeometry.replaySkin(skin,{"skin/neck":true,"skin/ulna_r":true},4);
+for(const weights of [[0,0,0,0], [1.1,-.1,0,0], [NaN,0,0,0], [.5,0,0,0]])
+  assert.throws(()=>AnatomyGeometry.decodeSkin({...skin, weight:pack(Array(4).fill(weights).flat())}));
+assert.throws(()=>AnatomyGeometry.decodeSkin({...skin,material:pack([1,2]),regions:pack([1,2])}));
 assert.deepEqual([...AnatomyGeometry.decodeSkin(arm).faces],[0,1,2]);
 assert.equal(arm.sleeve,raw);
 assert.throws(()=>AnatomyGeometry.replaySkin(skin,{},4));

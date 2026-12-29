@@ -26,7 +26,7 @@ pose-studio = "pose_studio.studio_gui:main"
     "scripts/calibrate_myohand_replay.py", "scripts/evaluate_hand_selector.py",
     "scripts/evaluate_gap_motion.py",
 ]
-"share/emg2hand/docs" = ["docs/myohand_occlusions.md", "docs/muscle_viz.md"]
+"share/emg2hand/docs" = ["docs/myohand_occlusions.md", "docs/muscle_viz.md", "docs/gnm.md"]
 "share/emg2hand/scripts/pose_studio_ui" = ["scripts/pose_studio_ui/*"]
 "share/emg2hand/models/manifests" = ["models/manifests/makehuman.json"]
 [tool.setuptools.packages.find]

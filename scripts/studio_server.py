@@ -4,6 +4,7 @@ import argparse
 import base64
 import csv
 import gzip
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -55,18 +56,31 @@ def load_upper_replay(path):
 
 def upper_body_scene(skin_path, avatar_profile="male"):
     from setup_makehuman import resources
+    from anatomy_library import library_path
+    from pose_studio.gnm import asset
 
     model = display_model(myo_sim.load(MODELS["full"])[0])
     data = mj.MjData(model)
+    gnm = None
+    root = library_path().parent
+    if asset(root, "body").is_file():
+        from anatomy_gnm import body
+        try:
+            gnm = body(root, model, load_exo_helpers().pack)
+        except (ValueError, OSError) as error:
+            print(f"GNM Body unavailable: {error}", flush=True)
     # Interpolate the optional demo between sparse keyframes. Live frames use full FK.
     times = np.linspace(0., POSE_DURATION_S, 31)
     scene = capture_scene(
         model, data, times, lambda _i, t: demo_pose(model, data, t),
         description="Simulated arm and finger motion on the full MyoSim body.",
         camera=CAMERA, studio_layers=True, male_root=resources(), path_samples=12,
+        extra_tracks=gnm["tracks"] if gnm else (),
     )
     scene["model"] = MODELS["full"]
     scene["proportions"] = "adult-male-v1"
+    if gnm:
+        scene["gnmSkin"] = gnm
     return scene
 
 
@@ -301,7 +315,7 @@ class LiveUpperBody:
             if stream and revision == since and not reset:
                 return dict(status=status, revision=revision)
             qpos = self.data.qpos
-            qpos[:] = stream.fit.target if stream else self.rest
+            qpos[:] = stream.fit.output if stream else self.rest
             for name, value in angles.items():
                 if name not in self.addresses or type(value) not in (int, float) or not np.isfinite(value):
                     raise ValueError(f"Invalid angle for joint {name}")
@@ -377,7 +391,7 @@ def renderer_with_studio_hooks():
         ('      center = lo.map((v, i) => (v + hi[i]) / 2);',
          '      center = lo.map((v, i) => (v + hi[i]) / 2);\n'
          '      const midline = livePose?.centerX ?? poses.get("skin/sacrum")?.[12];\n'
-         '      if (skin?.material && Number.isFinite(midline)) {\n'
+         '      if (skin?.material && !sleeve && Number.isFinite(midline)) {\n'
          '        const half = Math.max(hi[0] - midline, midline - lo[0]);\n'
          '        center[0] = midline; lo[0] = midline - half; hi[0] = midline + half;\n'
          '      }'),
@@ -402,7 +416,10 @@ def renderer_with_studio_hooks():
     return renderer[:renderer.index(marker)] + """
   let livePose = null;
   let skin = null;
-  let avatarForms = new Map();
+  let tissue = null;
+  let armFit = null;
+  let jointContact = false;
+  const avatarForms = new Map();
   let sleeve = null;
   let armBasis = null;
   let quality = null;
@@ -497,9 +514,39 @@ def renderer_with_studio_hooks():
     gl.disableVertexAttribArray(2);
   }
 
+  function tissueNote() {
+    const mode = $("tissueMode").value;
+    const fit = Number.isFinite(armFit?.fittedMm) ? "Optical fit " + armFit.fittedMm.toFixed(1) + " mm · " : "";
+    $("tissueNote").textContent = fit + (jointContact ? "Joint constraints · " : "") + ({
+      base:"Joint motion only", contact:"Approximate finger contact",
+      muscle:"Modeled muscle contours", rms:"RMS illustration · pad order provisional"
+    })[mode];
+  }
+
+  function configureTissue() {
+    tissue = StudioTissue.bind(skin, sleeve);
+    $("tissuePanel").hidden = !tissue;
+    if (!tissue) return;
+    const paths = muscleGroups.get("Arm muscle volumes")?.paths || [];
+    const forearm = sleeve && paths.some(path => StudioTissue.armPath(path.id));
+    const select = $("tissueMode");
+    select.options[0].textContent = jointContact ? "Joint constraints only" : "Original skin";
+    for (const opt of select.options) {
+      opt.disabled = !forearm && ["muscle","rms"].includes(opt.value);
+      opt.hidden = opt.disabled;
+    }
+    select.value = forearm ? "muscle" : "contact";
+    tissueNote();
+  }
+  $("tissueMode").onchange = () => { tissueNote(); requestDraw(); };
+
   function anatomyParts(frame, poses) {
     const parts = [];
     const wantsSkin = skin && (opacityOf(AnatomyGeometry.skinLayer) || sleeveVisible());
+    const mode = $("tissueMode").value;
+    const active = wantsSkin && tissue && mode !== "base" ? tissue : null;
+    const rings = active && sleeve && mode !== "contact" ? [] : null;
+    if (active) Object.assign(active, {poses, frame, rings, rms: mode === "rms"});
     let armEnvelope = null;
     const contours = wantsSkin && skin.profile === "makehuman-male-v1" ? new Map() : null;
     for (const [name, group] of muscleGroups) {
@@ -508,14 +555,17 @@ def renderer_with_studio_hooks():
       // Keep the recorded registration on the baked skin. Illustrative muscle
       // contours can displace that surface even when the layer is invisible.
       const fitArm = wantsSkin && !sleeve && !skin.material && name === "Arm muscle volumes";
-      if (!visible && !fitArm && !contours) continue;
+      const shape = rings && name === "Arm muscle volumes";
+      if (!visible && !fitArm && !contours && !shape) continue;
       const used = {belly: 0, tendons: 0};
       for (const path of group.paths) {
         const contour = contours && path.contour;
-        if (!visible && !fitArm && !contour) continue;
+        const forearm = shape && StudioTissue.armPath(path.id);
+        if (!visible && !fitArm && !contour && !forearm) continue;
         if (contour && !contours.has(contour)) contours.set(contour, []);
         AnatomyGeometry.appendMuscle(visible || fitArm ? group.vertices : null, group.tendons, used, path,
-          AnatomyGeometry.pathPoints(path, frame, livePose), contour ? contours.get(contour) : null);
+          AnatomyGeometry.pathPoints(path, frame, livePose), contour ? contours.get(contour) : null,
+          forearm ? rings : null);
       }
       if (fitArm) armEnvelope = group.vertices.subarray(0, used.belly);
       if (visible && used.belly) parts.push(anatomyPart(name, [.74, .265, .235], group.vertices, used.belly));
@@ -524,7 +574,7 @@ def renderer_with_studio_hooks():
       }
     }
     if (wantsSkin) {
-      const surface = AnatomyGeometry.skinVertices(skin, poses, armEnvelope, contours);
+      const surface = AnatomyGeometry.skinVertices(skin, poses, armEnvelope, contours, active);
       if (surface?.length) parts.push(anatomyPart(AnatomyGeometry.skinLayer, [.84, .62, .50], surface, surface.length));
     }
     return parts;
@@ -593,6 +643,17 @@ def renderer_with_studio_hooks():
     requestDraw();
   };
 
+  function applyAvatarForms(raw) {
+    avatarForms.clear();
+    $("avatarControls").hidden = !raw?.alternate;
+    if (!raw?.alternate) return;
+    const alternate = AnatomyGeometry.decodeSkin({...raw, ...raw.alternate});
+    avatarForms.set(raw.profile, {local: skin.local, rest: skin.rest});
+    avatarForms.set(raw.alternate.profile, {local: alternate.local, rest: alternate.rest});
+    const selected = avatarForms.get($("avatarProfile").value);
+    if (selected) Object.assign(skin, selected);
+  }
+
   function installAnatomy(raw, layered = false) {
     if (!sleeve) {
       for (const [name, {checkbox, opacity}] of layers) {
@@ -603,7 +664,6 @@ def renderer_with_studio_hooks():
     anatomyBuffers.clear();
     livePose = skin = sleeve = armBasis = null;
     $("followArm").checked = false;
-    avatarForms = new Map();
     muscleGroups = new Map();
     pathRegions.clear();
     hiddenRegions.clear();
@@ -616,18 +676,7 @@ def renderer_with_studio_hooks():
     quality = raw.motionQuality || null;
     $("motionStatus").hidden = !quality;
     $("motionStatus").textContent = "";
-    $("avatarControls").hidden = !raw.skin?.alternate;
-    if (skin && raw.skin.alternate) {
-      const alternate = AnatomyGeometry.decodeSkin({...raw.skin, ...raw.skin.alternate});
-      avatarForms.set(raw.skin.profile, {local: skin.local, rest: skin.rest});
-      avatarForms.set(raw.skin.alternate.profile, {local: alternate.local, rest: alternate.rest});
-      const selection = $("avatarProfile").value;
-      const selected = avatarForms.get(selection);
-      if (selected) {
-        skin.local = selected.local;
-        skin.rest = selected.rest;
-      }
-    }
+    applyAvatarForms(raw.skin);
     if (skin && raw.skin.sleeve) {
       sleeve = AnatomyGeometry.decodeSleeve(raw.skin.sleeve, skin.positions.length / 3, scene.times.length);
     }
@@ -674,6 +723,9 @@ def renderer_with_studio_hooks():
       const prior = layerPreferences.get(name);
       if (prior) [checkbox.checked, opacity.value] = prior;
     }
+    armFit = raw.forearmFit;
+    jointContact = raw.fingerContact?.method === "joint-projection-v1";
+    configureTissue();
     if (skin) layers.get(AnatomyGeometry.skinLayer).opacity.dispatchEvent(new Event("input"));
     $("surfaceNote").hidden = !skin && !muscleGroups.size;
     fit();
@@ -692,8 +744,17 @@ def renderer_with_studio_hooks():
     install: installAnatomy,
     switchSkin(raw) {
       const next = AnatomyGeometry.decodeSkin(raw);
-      garment.filter(next, regions.map(regionVisible));
+      if (Boolean(sleeve) !== Boolean(raw.sleeve)) throw Error("Incompatible sleeve surface");
+      if (sleeve) {
+        // Keep the inspector's existing recording object, selected contact and native data.
+        const binding = AnatomyGeometry.decodeSleeve(raw.sleeve, next.positions.length / 3, scene.times.length);
+        Object.assign(sleeve, binding);
+        updateSleeveControls();
+      }
+      if (next.material) garment.filter(next, regions.map(regionVisible));
       skin = next;
+      applyAvatarForms(raw);
+      configureTissue();
       requestDraw();
     },
     regions(visible) {
@@ -722,6 +783,7 @@ def renderer_with_studio_hooks():
       requestDraw();
     },
     play() { setPlaying(true); },
+    isPlaying() { return playing; },
     pose(frame) {
       livePose = {...frame, poses: new Map(Object.entries(frame.poses).map(([id, p]) => [id, fromPose(...p)]))};
       requestDraw();
@@ -784,10 +846,11 @@ def studio_script():
     # WebView with only the controls or only the renderer installed.
     return b"\n;\n".join([
         (UI / "settings.js").read_bytes(), (VIEWER / "scene.js").read_bytes(),
-        (UI / "anatomy.js").read_bytes(), (UI / "garment.js").read_bytes(),
+        (UI / "anatomy.js").read_bytes(), (UI / "tissue.js").read_bytes(), (UI / "garment.js").read_bytes(),
         (UI / "inspection.js").read_bytes(), (UI / "signals.js").read_bytes(),
         renderer_with_studio_hooks().encode(), (UI / "avatars.js").read_bytes(),
-        (UI / "studio_muscle.js").read_bytes(), (UI / "studio.js").read_bytes(),
+        (UI / "studio_muscle.js").read_bytes(), (UI / "gnm.js").read_bytes(),
+        (UI / "studio.js").read_bytes(),
     ])
 
 
@@ -796,13 +859,20 @@ class StudioServer(ThreadingHTTPServer):
 
 
 def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_profile="male",
-          stream_port=None, ready=None, muscle_replay=None):
+          stream_port=None, ready=None, muscle_replay=None, gnm_face=None, finger_contact=False):
+    from anatomy_library import library_path
+    from pose_studio.gnm import asset
+    root = library_path().parent
+    gnm_skin = None
     if body_replay is None:
         scene = upper_body_scene(skin_path, avatar_profile)
+        gnm_skin = scene.pop("gnmSkin", None)
         upper = encode_scene(scene)
     else:
         upper, scene = load_upper_replay(body_replay)
     live = LiveUpperBody(scene)
+    if gnm_skin:
+        live.skin.update({key: live.model.body(key[5:]).id for key in gnm_skin["tracks"]})
     from pose_stream import BodyStream
     connection_lock, import_lock = Lock(), Lock()
     stream = None
@@ -828,7 +898,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             replacement = stream
             if value != stream_port or not stream:
                 try:
-                    replacement = BodyStream(value, live.model) if value else None
+                    replacement = BodyStream(value, live.model, finger_contact=finger_contact) if value else None
                 except OSError as error:
                     raise ValueError(f"Cannot open UDP {value}. Check whether the port is in use.") from error
             if persist:
@@ -876,12 +946,54 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
         sleeve_channels = json.loads(gzip.decompress(muscle["/muscle/replay"][1]))["channels"]
         if len(set(sleeve_channels)) != len(sleeve_channels):
             raise ValueError("Duplicate sleeve labels")
+    if gnm_skin:
+        pages["/gnm/body"] = ("application/json", encode_scene(gnm_skin), "gzip")
+        from anatomy_gnm import body
+        for key, clip in (arm_clips or {}).items():
+            try:
+                # Match the viewer's scene limit for optional reprojection. Leave
+                # the original playback available if this preview cannot be built.
+                limit = 128 * 1024 * 1024
+                with gzip.GzipFile(fileobj=BytesIO(clip)) as stream_file:
+                    decoded = stream_file.read(limit + 1)
+                if len(decoded) > limit:
+                    raise ValueError("Expanded scene exceeds 128 MiB")
+                original = json.loads(decoded).get("skin")
+                del decoded
+                if original and original.get("sleeve") and original.get("inverseFrames"):
+                    fitted = body(root, live.render_model, live.exo.pack, original)
+                    fitted["sleeve"] = {k: fitted["sleeve"][k] for k in ("indices", "weights", "gnmShiftMm")}
+                    pages["/gnm/"+key] = ("application/json", encode_scene(fitted), "gzip")
+            except (ValueError, KeyError, OSError, EOFError, IndexError, TypeError, AttributeError,
+                    np.linalg.LinAlgError) as error:
+                print(f"GNM replay unavailable for {key}: {error}", flush=True)
+    if asset(root,"openxr_head").is_file():
+        from pose_studio.gnm_head import head
+        try:
+            payload = head(root, live.exo.pack, gnm_face)
+            pages["/gnm/head"] = ("application/json", encode_scene(payload), "gzip")
+        except (ValueError, KeyError, OSError) as error:
+            if gnm_face:
+                raise
+            print(f"GNM Head unavailable: {error}", flush=True)
+    elif gnm_face:
+        raise ValueError("Install the GNM OpenXR Head asset for --gnm-face")
     pages["/favicon.ico"] = ("image/x-icon", b"", None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
         def log_message(self, *_):
             pass
+
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionError:
+                # The desktop window can close with a pose request in flight.
+                self.close_connection = True
 
         def send_bytes(self, mime, data, encoding=None, status=200):
             self.send_response(status)
@@ -900,8 +1012,9 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
             if self.headers.get("Host") in hosts and self.path == "/api/controls":
                 controls = dict(sides=live.controls, hand=hand_clip is not None, arm="arm" in (arm_clips or {}),
                                 muscleViz=bool(muscle), muscleLinked=muscle_linked,
+                                gnm=[k[5:] for k in pages if k.startswith("/gnm/")],
                                 full="full" in (arm_clips or {}), avatar=avatar_profile,
-                                streamPort=stream_port, mavis=stream_port,
+                                streamPort=stream_port, mavis=stream_port, fingerContact=finger_contact,
                                 connectionError=connection_error, lastPort=last_port,
                                 library=preferences())
                 self.send_bytes("application/json", json.dumps(controls).encode())
@@ -921,7 +1034,9 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 self.send_error(403)
                 return
             try:
-                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError("Invalid request length")
+                size = int(self.headers["Content-Length"])
                 limits = {"/api/movement": 262144, "/api/avatar": 64 << 20}
                 if not 0 < size <= limits.get(self.path, 16384):
                     raise ValueError("Invalid request length")
@@ -984,6 +1099,10 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 if self.path == "/api/connection":
                     frame = connect(body["streamPort"] if "streamPort" in body else body["mavis"])
                 elif body.get("stream"):
+                    current = stream
+                    if (current and body.get("wait") is True and not body.get("reset")
+                            and body.get("since") is not None):
+                        current.wait_for_change(body["since"])
                     with connection_lock:
                         if not stream:
                             raise ValueError("Stream disconnected. Open Settings to reconnect.")
@@ -996,6 +1115,7 @@ def serve(port, body_replay, hand_clip, arm_clips=None, skin_path=None, avatar_p
                 result = json.dumps(frame, separators=(",", ":"), allow_nan=False).encode()
             except (ValueError, TypeError, KeyError, AttributeError, csv.Error, RuntimeError,
                     IndexError, OverflowError, RecursionError) as error:
+                self.close_connection = True
                 self.send_bytes("application/json", json.dumps({"error": str(error)}).encode(), status=400)
                 return
             self.send_bytes("application/json", result)
@@ -1022,8 +1142,15 @@ def main(argv=None, ready=None):
     parser.add_argument("--recording", type=Path, help="Optional landmark orientation NPZ for recorded hand playback")
     parser.add_argument("--arm-recording", type=Path, help="Optional synchronized arm and hand landmark clip NPZ")
     parser.add_argument("--full-recording", type=Path, help="Optional full take with tracking gaps marked")
+    parser.add_argument("--fit-forearm", action="store_true",
+                        help="Fit the display forearm length from observed full-take landmarks")
+    parser.add_argument("--finger-contact", action="store_true",
+                        help="Constrain finger joints for a full recording or live UDP stream")
+    parser.add_argument("--camera-strip-angles", action="store_true",
+                        help="Use camera roll and twist instead of the neutral strip orientation")
     parser.add_argument("--export-session", type=Path, help="Write a new prepared .json.gz replay and exit")
     parser.add_argument("--muscle-replay", type=Path, help="Optional prepared Muscle Viz replay JSON.gz")
+    parser.add_argument("--gnm-face", type=Path, help="Prepared FaceEMG JSON.gz for Google GNM Head")
     parser.add_argument("--full-scene", type=Path, help="Optional previously baked full-take scene JSON.gz")
     parser.add_argument("--full-sleeve-recording", type=Path, help="Optional full-take sleeve RMS")
     parser.add_argument("--full-sleeve-placement", type=Path, help="Optional camera-derived placement for the full take")
@@ -1036,6 +1163,12 @@ def main(argv=None, ready=None):
     parser.add_argument("--stream", "--mavis", dest="stream_port", type=int, nargs="?", const=SAVED_STREAM, metavar="UDP_PORT",
                         help="Restore the saved UDP listener (initially 5011), or override its port for this run")
     args = parser.parse_args(argv)
+    if args.fit_forearm and not args.full_recording:
+        parser.error("--fit-forearm requires --full-recording")
+    if args.finger_contact and not args.full_recording and args.stream_port is None:
+        parser.error("--finger-contact requires --full-recording or --stream")
+    if args.camera_strip_angles and not (args.sleeve_placement or args.full_sleeve_placement):
+        parser.error("--camera-strip-angles requires a sleeve placement file")
     if args.stream_port is not None and args.stream_port is not SAVED_STREAM and not 1024 <= args.stream_port <= 65535:
         parser.error("Use a UDP port between 1024 and 65535")
     if not 1024 <= args.port <= 65535:
@@ -1056,7 +1189,8 @@ def main(argv=None, ready=None):
                 or (args.sleeve_wrist_offset_mm is not None and not np.isfinite(args.sleeve_wrist_offset_mm))):
             parser.error("Sleeve placement offsets must be finite")
         if args.sleeve_placement:
-            sleeve.update(load_placement(args.sleeve_placement, args.arm_recording))
+            sleeve.update(load_placement(args.sleeve_placement, args.arm_recording,
+                                         camera_angles=args.camera_strip_angles))
         if args.sleeve_roll_deg is not None:
             sleeve["roll_deg"] = args.sleeve_roll_deg
         sleeve["wrist_offset_mm"] = args.sleeve_wrist_offset_mm
@@ -1088,9 +1222,11 @@ def main(argv=None, ready=None):
 
             full_sleeve = load_sleeve(args.full_sleeve_recording, args.full_recording)
             if args.full_sleeve_placement:
-                full_sleeve.update(load_placement(args.full_sleeve_placement, args.full_recording))
+                full_sleeve.update(load_placement(args.full_sleeve_placement, args.full_recording,
+                                                  camera_angles=args.camera_strip_angles))
         arm["full"] = recorded_timeline(load_timeline(args.full_recording), CAMERA, skin, full_sleeve,
-                                        args.avatar_profile)
+                                        args.avatar_profile, fit_forearm=args.fit_forearm,
+                                        finger_contact=args.finger_contact)
     if args.export_session:
         with args.export_session.open("xb") as output:
             try:
@@ -1104,6 +1240,10 @@ def main(argv=None, ready=None):
     if args.full_scene:
         arm["full"] = args.full_scene.read_bytes()
     options = {"muscle_replay": args.muscle_replay} if args.muscle_replay else {}
+    if args.finger_contact:
+        options["finger_contact"] = True
+    if args.gnm_face:
+        options["gnm_face"] = args.gnm_face
     serve(args.port, args.body_replay, hand, arm, skin, args.avatar_profile, args.stream_port, ready, **options)
 
 
